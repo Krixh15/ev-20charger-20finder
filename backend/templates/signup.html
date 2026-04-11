@@ -7,29 +7,41 @@
 <div class="row justify-content-center">
   <div class="col-md-8">
     <h2>Create an account</h2>
-    <form method="post" action="/signup/">
-      {% csrf_token %}
-      <div class="mb-3">
-        <label class="form-label">Full name</label>
-        <input class="form-control" name="name" required />
-      </div>
-      <div class="mb-3">
-        <label class="form-label">Email</label>
-        <input class="form-control" name="email" type="email" required />
-      </div>
-      <div class="mb-3">
-        <label class="form-label">Password</label>
-        <input class="form-control" name="password" type="password" required />
-      </div>
-      <div class="mb-3">
-        <label class="form-label">Role</label>
-        <select class="form-select" name="role">
-          <option value="driver">Driver</option>
-          <option value="host">Host</option>
-        </select>
-      </div>
-      <button class="btn btn-primary">Sign up</button>
-    </form>
+    {% if show_otp %}
+      <p>OTP sent to {{ email }}. Enter the OTP to verify your account.</p>
+      <form method="post" action="/signup/">
+        {% csrf_token %}
+        <div class="mb-3">
+          <label class="form-label">OTP</label>
+          <input class="form-control" name="otp" type="text" required />
+        </div>
+        <button class="btn btn-primary">Verify and Sign up</button>
+      </form>
+    {% else %}
+      <form method="post" action="/signup/">
+        {% csrf_token %}
+        <div class="mb-3">
+          <label class="form-label">Full name</label>
+          <input class="form-control" name="name" required />
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Email</label>
+          <input class="form-control" name="email" type="email" required />
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Password</label>
+          <input class="form-control" name="password" type="password" required />
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Role</label>
+          <select class="form-select" name="role">
+            <option value="driver">Driver</option>
+            <option value="host">Host</option>
+          </select>
+        </div>
+        <button class="btn btn-primary">Send OTP</button>
+      </form>
+    {% endif %}
   </div>
 </div>
 {% endblock %}
