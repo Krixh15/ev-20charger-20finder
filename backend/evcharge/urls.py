@@ -10,6 +10,6 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/auth/", include("accounts.urls")),
     path("api/admin/overview/", admin_overview_view, name="admin_overview"),
-    path("chargers/", include("chargers.urls")),
+    path("api/", include("chargers.urls")),
     path("bookings/", include("bookings.urls")),
 ]
