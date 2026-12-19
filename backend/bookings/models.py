@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.core.validators import MinValueValidator
 from django.db import models
 
 from accounts.models import User
@@ -53,3 +54,50 @@ class Booking(models.Model):
 
     def __str__(self):
         return f"Booking {self.pk} by {self.driver} for {self.charger}"
+
+
+class WithdrawalRequest(models.Model):
+    METHOD_UPI = 'upi'
+    METHOD_BANK = 'bank'
+
+    PAYOUT_METHOD_CHOICES = [
+        (METHOD_UPI, 'UPI'),
+        (METHOD_BANK, 'Bank Transfer'),
+    ]
+
+    STATUS_PENDING = 'pending'
+    STATUS_PAID = 'paid'
+    STATUS_REJECTED = 'rejected'
+
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'Pending'),
+        (STATUS_PAID, 'Paid'),
+        (STATUS_REJECTED, 'Rejected'),
+    ]
+
+    host = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='withdrawal_requests',
+    )
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('100.00'))],
+    )
+    payout_method = models.CharField(max_length=10, choices=PAYOUT_METHOD_CHOICES)
+    payout_destination = models.CharField(max_length=255)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+    )
+    admin_note = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"Withdrawal {self.pk} - {self.host} - ₹{self.amount} ({self.status})"

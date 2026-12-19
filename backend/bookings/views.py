@@ -21,11 +21,14 @@ from rest_framework.response import Response
 from accounts.models import User
 from accounts.views import CookieSessionAuthentication
 
-from .models import Booking
+from .models import Booking, WithdrawalRequest
 from .serializers import (
     BookingSerializer,
     ConfirmPaymentSerializer,
     CreateBookingSerializer,
+    CreateWithdrawalSerializer,
+    WalletSummarySerializer,
+    WithdrawalRequestSerializer,
 )
 from .services import (
     ConflictError,
@@ -33,7 +36,9 @@ from .services import (
     cancel_paid_booking,
     create_booking_atomic,
     create_razorpay_order_for_booking,
+    create_withdrawal_request,
     finalize_booking_payment,
+    get_host_wallet_summary,
 )
 
 
@@ -194,7 +199,10 @@ def razorpay_webhook_view(request):
         request.body,
         hashlib.sha256,
     ).hexdigest()
-    if not hmac.compare_digest(expected_signature, signature):
+    if not hmac.compare_digest(
+        expected_signature.encode("utf-8"),
+        signature.encode("utf-8"),
+    ):
         return JsonResponse({"detail": "Invalid webhook signature."}, status=403)
 
     try:
@@ -261,3 +269,64 @@ def razorpay_webhook_view(request):
         )
 
     return JsonResponse({"status": "ok"}, status=200)
+
+
+@api_view(["GET"])
+@authentication_classes([CookieSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def host_wallet_view(request):
+    if request.user.role != User.ROLE_HOST:
+        return Response(
+            {"detail": "Host access required."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    summary = get_host_wallet_summary(request.user)
+    withdrawals = WithdrawalRequest.objects.filter(host=request.user).order_by(
+        "-created_at", "-id"
+    )
+    return Response(
+        {
+            "summary": WalletSummarySerializer(summary).data,
+            "withdrawals": WithdrawalRequestSerializer(withdrawals, many=True).data,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["POST"])
+@authentication_classes([CookieSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def host_wallet_withdraw_view(request):
+    if request.user.role != User.ROLE_HOST:
+        return Response(
+            {"detail": "Host access required."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    serializer = CreateWithdrawalSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    try:
+        withdrawal = create_withdrawal_request(
+            host=request.user,
+            amount=serializer.validated_data["amount"],
+            payout_method=serializer.validated_data["payout_method"],
+            payout_destination=serializer.validated_data["payout_destination"],
+        )
+    except PermissionDenied as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except ValidationError as exc:
+        return Response(
+            {"detail": _validation_error_detail(exc)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    summary = get_host_wallet_summary(request.user)
+    return Response(
+        {
+            "withdrawal": WithdrawalRequestSerializer(withdrawal).data,
+            "summary": WalletSummarySerializer(summary).data,
+        },
+        status=status.HTTP_201_CREATED,
+    )

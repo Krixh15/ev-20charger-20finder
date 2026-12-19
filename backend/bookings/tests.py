@@ -6,7 +6,7 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from django.contrib.admin.sites import AdminSite
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.db.models import ProtectedError
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
@@ -17,9 +17,14 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from chargers.models import Charger
 
-from .admin import BookingAdmin
-from .models import Booking
-from .services import ConflictError, create_booking_atomic
+from .admin import BookingAdmin, WithdrawalRequestAdmin
+from .models import Booking, WithdrawalRequest
+from .services import (
+    ConflictError,
+    create_booking_atomic,
+    create_withdrawal_request,
+    get_host_wallet_summary,
+)
 
 
 @override_settings(
@@ -949,3 +954,483 @@ class BookingPaymentAndCancellationTests(TestCase):
         untouched.refresh_from_db()
         self.assertEqual(requested.refund_status, Booking.REFUND_REFUNDED)
         self.assertEqual(untouched.refund_status, Booking.REFUND_NONE)
+
+    def test_confirm_payment_rejects_unexpired_overlap_unconditionally(self):
+        # Simulate an admin/dev-created overlap where booking_a hold has NOT expired yet
+        booking_a = self._create_booking(
+            driver=self.driver,
+            start_offset_minutes=180,
+            duration_minutes=60,
+            expires_offset_minutes=10,
+            order_id="order_unexp_overlap",
+        )
+        paid_b = Booking.objects.create(
+            driver=self.other_driver,
+            charger=self.charger,
+            start=booking_a.start,
+            end=booking_a.end,
+            amount=Decimal("100.00"),
+            status=Booking.STATUS_PAID,
+            razorpay_order_id="order_paid_existing",
+            razorpay_payment_id="pay_paid_existing",
+        )
+
+        self.client.force_login(self.driver)
+        sig_a = self._sign_payment("order_unexp_overlap", "pay_unexp_a")
+        res = self.client.post(
+            f"/api/bookings/{booking_a.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_unexp_a",
+                "razorpay_order_id": "order_unexp_overlap",
+                "razorpay_signature": sig_a,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 409, res.data)
+        booking_a.refresh_from_db()
+        paid_b.refresh_from_db()
+        self.assertEqual(booking_a.status, Booking.STATUS_CANCELLED)
+        self.assertEqual(booking_a.refund_status, Booking.REFUND_REQUESTED)
+        self.assertEqual(booking_a.razorpay_payment_id, "pay_unexp_a")
+        self.assertEqual(paid_b.status, Booking.STATUS_PAID)
+
+    def test_razorpay_webhook_rejects_non_ascii_signature_cleanly(self):
+        body = json.dumps({"event": "payment.captured", "payload": {}}).encode("utf-8")
+        res = self.client.post(
+            "/api/webhooks/razorpay/",
+            data=body,
+            content_type="application/json",
+            HTTP_X_RAZORPAY_SIGNATURE="bad_sig_é✓",
+        )
+        self.assertEqual(res.status_code, 403)
+
+
+@override_settings(
+    PLATFORM_FEE_PERCENT=Decimal("10.00"),
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+)
+class HostWalletAndWithdrawalTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.host = User.objects.create_user(
+            username="host@example.com",
+            email="host@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_HOST,
+            is_approved=True,
+        )
+        self.other_host = User.objects.create_user(
+            username="otherhost@example.com",
+            email="otherhost@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_HOST,
+            is_approved=True,
+        )
+        self.driver = User.objects.create_user(
+            username="driver@example.com",
+            email="driver@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_DRIVER,
+            is_approved=True,
+        )
+        self.admin = User.objects.create_user(
+            username="admin@example.com",
+            email="admin@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_ADMIN,
+            is_approved=True,
+            is_staff=True,
+        )
+        self.charger = Charger.objects.create(
+            host=self.host,
+            title="HSR Wallet Charger",
+            plug_type="type2",
+            price_per_hour=Decimal("100.00"),
+            is_active=True,
+            is_approved=True,
+        )
+        self.other_charger = Charger.objects.create(
+            host=self.other_host,
+            title="Other Host Wallet Charger",
+            plug_type="ccs",
+            price_per_hour=Decimal("150.00"),
+            is_active=True,
+            is_approved=True,
+        )
+
+    def _create_booking(
+        self,
+        charger=None,
+        end_offset_hours=-1,
+        duration_hours=1,
+        amount=Decimal("100.00"),
+        platform_fee=Decimal("10.00"),
+        host_earning=Decimal("90.00"),
+        status=Booking.STATUS_PAID,
+    ):
+        end = timezone.now().replace(second=0, microsecond=0) + timedelta(
+            hours=end_offset_hours
+        )
+        start = end - timedelta(hours=duration_hours)
+        return Booking.objects.create(
+            driver=self.driver,
+            charger=charger or self.charger,
+            start=start,
+            end=end,
+            amount=amount,
+            platform_fee=platform_fee,
+            host_earning=host_earning,
+            status=status,
+        )
+
+    def test_withdrawal_excludes_pending_future_bookings_and_prevents_overdraw(self):
+        # Paid booking ending in +2h -> pending_balance=90.00, withdrawable_balance=0.00
+        self._create_booking(
+            end_offset_hours=2,
+            amount=Decimal("100.00"),
+            platform_fee=Decimal("10.00"),
+            host_earning=Decimal("90.00"),
+            status=Booking.STATUS_PAID,
+        )
+        self.client.force_login(self.host)
+
+        res_wallet = self.client.get("/api/host/wallet/")
+        self.assertEqual(res_wallet.status_code, 200, res_wallet.data)
+        self.assertEqual(res_wallet.data["summary"]["pending_balance"], "90.00")
+        self.assertEqual(res_wallet.data["summary"]["total_earned"], "0.00")
+        self.assertEqual(res_wallet.data["summary"]["reserved_or_paid_out"], "0.00")
+        self.assertEqual(res_wallet.data["summary"]["withdrawable_balance"], "0.00")
+        self.assertEqual(res_wallet.data["withdrawals"], [])
+
+        res_fail = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "100.00",
+                "payout_method": "upi",
+                "payout_destination": "host@okaxis",
+            },
+            format="json",
+        )
+        self.assertEqual(res_fail.status_code, 400)
+        self.assertEqual(WithdrawalRequest.objects.count(), 0)
+
+        # Paid booking ended -1h (amount 200, host_earning 180)
+        self._create_booking(
+            end_offset_hours=-1,
+            amount=Decimal("200.00"),
+            platform_fee=Decimal("20.00"),
+            host_earning=Decimal("180.00"),
+            status=Booking.STATUS_PAID,
+        )
+        res_ok = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "150.00",
+                "payout_method": "upi",
+                "payout_destination": "host@okaxis",
+            },
+            format="json",
+        )
+        self.assertEqual(res_ok.status_code, 201, res_ok.data)
+        self.assertEqual(res_ok.data["withdrawal"]["amount"], "150.00")
+        self.assertEqual(res_ok.data["withdrawal"]["payout_method"], "upi")
+        self.assertEqual(res_ok.data["withdrawal"]["payout_destination"], "host@okaxis")
+        self.assertEqual(res_ok.data["withdrawal"]["status"], WithdrawalRequest.STATUS_PENDING)
+        self.assertIsNone(res_ok.data["withdrawal"]["processed_at"])
+        self.assertEqual(res_ok.data["summary"]["pending_balance"], "90.00")
+        self.assertEqual(res_ok.data["summary"]["total_earned"], "180.00")
+        self.assertEqual(res_ok.data["summary"]["reserved_or_paid_out"], "150.00")
+        self.assertEqual(res_ok.data["summary"]["withdrawable_balance"], "30.00")
+
+        # Second withdraw of 50 -> 400 (remaining withdrawable is only 30.00)
+        res_over = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "50.00",
+                "payout_method": "bank",
+                "payout_destination": "HDFC0001234 / 1234567890",
+            },
+            format="json",
+        )
+        self.assertEqual(res_over.status_code, 400)
+        self.assertEqual(WithdrawalRequest.objects.count(), 1)
+
+    def test_rejected_withdrawal_releases_balance_and_minimum_100_enforced(self):
+        self._create_booking(
+            end_offset_hours=-1,
+            amount=Decimal("222.22"),
+            platform_fee=Decimal("22.22"),
+            host_earning=Decimal("200.00"),
+            status=Booking.STATUS_PAID,
+        )
+        self.client.force_login(self.host)
+
+        # Minimum 100.00 enforced
+        res_min = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "99.99",
+                "payout_method": "upi",
+                "payout_destination": "host@okicici",
+            },
+            format="json",
+        )
+        self.assertEqual(res_min.status_code, 400)
+        self.assertEqual(WithdrawalRequest.objects.count(), 0)
+
+        # Valid 100.00 withdrawal reserves 100.00
+        res_create = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "100.00",
+                "payout_method": "upi",
+                "payout_destination": "host@okicici",
+            },
+            format="json",
+        )
+        self.assertEqual(res_create.status_code, 201, res_create.data)
+        wr = WithdrawalRequest.objects.get(pk=res_create.data["withdrawal"]["id"])
+        self.assertEqual(
+            get_host_wallet_summary(self.host)["withdrawable_balance"],
+            Decimal("100.00"),
+        )
+
+        # Admin rejects pending withdrawal -> releases 100.00 and stamps processed_at
+        model_admin = WithdrawalRequestAdmin(WithdrawalRequest, AdminSite())
+        request = RequestFactory().post("/admin/bookings/withdrawalrequest/")
+        request.user = self.admin
+        with patch.object(model_admin, "message_user"):
+            model_admin.mark_rejected(request, WithdrawalRequest.objects.filter(pk=wr.pk))
+
+        wr.refresh_from_db()
+        self.assertEqual(wr.status, WithdrawalRequest.STATUS_REJECTED)
+        self.assertIsNotNone(wr.processed_at)
+        rejected_at = wr.processed_at
+        summary_after = get_host_wallet_summary(self.host)
+        self.assertEqual(summary_after["reserved_or_paid_out"], Decimal("0.00"))
+        self.assertEqual(summary_after["withdrawable_balance"], Decimal("200.00"))
+
+        # Running mark_paid on an already rejected withdrawal is a no-op
+        with patch.object(model_admin, "message_user"):
+            model_admin.mark_paid(request, WithdrawalRequest.objects.filter(pk=wr.pk))
+        wr.refresh_from_db()
+        self.assertEqual(wr.status, WithdrawalRequest.STATUS_REJECTED)
+        self.assertEqual(wr.processed_at, rejected_at)
+
+    def test_wallet_ledger_includes_completed_excludes_cancelled_created_and_other_host(self):
+        # Included in total_earned
+        self._create_booking(
+            end_offset_hours=-1,
+            host_earning=Decimal("120.00"),
+            status=Booking.STATUS_PAID,
+        )
+        self._create_booking(
+            end_offset_hours=-3,
+            host_earning=Decimal("80.00"),
+            status=Booking.STATUS_COMPLETED,
+        )
+        # Included in pending_balance
+        self._create_booking(
+            end_offset_hours=2,
+            host_earning=Decimal("45.00"),
+            status=Booking.STATUS_PAID,
+        )
+        # Excluded from both
+        self._create_booking(
+            end_offset_hours=-2,
+            host_earning=Decimal("500.00"),
+            status=Booking.STATUS_CANCELLED,
+        )
+        self._create_booking(
+            end_offset_hours=-2,
+            host_earning=Decimal("300.00"),
+            status=Booking.STATUS_CREATED,
+        )
+        self._create_booking(
+            end_offset_hours=2,
+            host_earning=Decimal("250.00"),
+            status=Booking.STATUS_COMPLETED,
+        )
+        # Other host's booking
+        self._create_booking(
+            charger=self.other_charger,
+            end_offset_hours=-1,
+            host_earning=Decimal("999.00"),
+            status=Booking.STATUS_PAID,
+        )
+
+        # Other host's withdrawal
+        create_withdrawal_request(self.other_host, Decimal("100.00"), "upi", "other@upi")
+
+        wr = create_withdrawal_request(self.host, Decimal("100.00"), "bank", "ICIC0001 / 98765")
+        model_admin = WithdrawalRequestAdmin(WithdrawalRequest, AdminSite())
+        request = RequestFactory().post("/admin/bookings/withdrawalrequest/")
+        request.user = self.admin
+        with patch.object(model_admin, "message_user"):
+            model_admin.mark_paid(request, WithdrawalRequest.objects.filter(pk=wr.pk))
+
+        wr.refresh_from_db()
+        self.assertEqual(wr.status, WithdrawalRequest.STATUS_PAID)
+        self.assertIsNotNone(wr.processed_at)
+        paid_at = wr.processed_at
+
+        # Running mark_rejected on already paid row is a no-op
+        with patch.object(model_admin, "message_user"):
+            model_admin.mark_rejected(request, WithdrawalRequest.objects.filter(pk=wr.pk))
+        wr.refresh_from_db()
+        self.assertEqual(wr.status, WithdrawalRequest.STATUS_PAID)
+        self.assertEqual(wr.processed_at, paid_at)
+
+        summary = get_host_wallet_summary(self.host)
+        self.assertEqual(summary["pending_balance"], Decimal("45.00"))
+        self.assertEqual(summary["total_earned"], Decimal("200.00"))
+        self.assertEqual(summary["reserved_or_paid_out"], Decimal("100.00"))
+        self.assertEqual(summary["withdrawable_balance"], Decimal("100.00"))
+
+    def test_wallet_endpoints_auth_role_and_validation(self):
+        # Unauthenticated -> 401
+        self.assertEqual(self.client.get("/api/host/wallet/").status_code, 401)
+        self.assertEqual(self.client.post("/api/host/wallet/withdraw/", {}, format="json").status_code, 401)
+
+        # Driver and admin -> 403
+        for user in (self.driver, self.admin):
+            self.client.force_login(user)
+            self.assertEqual(self.client.get("/api/host/wallet/").status_code, 403)
+            self.assertEqual(
+                self.client.post(
+                    "/api/host/wallet/withdraw/",
+                    {
+                        "amount": "100.00",
+                        "payout_method": "upi",
+                        "payout_destination": "user@upi",
+                    },
+                    format="json",
+                ).status_code,
+                403,
+            )
+            with self.assertRaises(PermissionDenied):
+                create_withdrawal_request(user, Decimal("100.00"), "upi", "user@upi")
+
+        self._create_booking(
+            end_offset_hours=-1,
+            host_earning=Decimal("300.00"),
+            status=Booking.STATUS_PAID,
+        )
+        self.client.force_login(self.host)
+
+        # Invalid payout method -> 400
+        res_bad_method = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "100.00",
+                "payout_method": "crypto",
+                "payout_destination": "0xabc",
+            },
+            format="json",
+        )
+        self.assertEqual(res_bad_method.status_code, 400)
+
+        # Empty / whitespace payout destination -> 400
+        res_empty_dest = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "100.00",
+                "payout_method": "bank",
+                "payout_destination": "   ",
+            },
+            format="json",
+        )
+        self.assertEqual(res_empty_dest.status_code, 400)
+
+        # Two valid withdrawals return newest-first
+        r1 = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "100.00",
+                "payout_method": "upi",
+                "payout_destination": "first@upi",
+            },
+            format="json",
+        )
+        r2 = self.client.post(
+            "/api/host/wallet/withdraw/",
+            {
+                "amount": "120.00",
+                "payout_method": "bank",
+                "payout_destination": "SBIN0001234 / 111222333",
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201)
+        self.assertEqual(r2.status_code, 201)
+
+        res_list = self.client.get("/api/host/wallet/")
+        self.assertEqual(res_list.status_code, 200)
+        self.assertEqual(
+            [w["id"] for w in res_list.data["withdrawals"]],
+            [r2.data["withdrawal"]["id"], r1.data["withdrawal"]["id"]],
+        )
+        self.assertEqual(res_list.data["summary"]["withdrawable_balance"], "80.00")
+
+
+@override_settings(
+    PLATFORM_FEE_PERCENT=Decimal("10.00"),
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+)
+class WithdrawalAtomicityTests(TransactionTestCase):
+    def setUp(self):
+        self.host = User.objects.create_user(
+            username="host@example.com",
+            email="host@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_HOST,
+            is_approved=True,
+        )
+        self.driver = User.objects.create_user(
+            username="driver@example.com",
+            email="driver@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_DRIVER,
+            is_approved=True,
+        )
+        self.charger = Charger.objects.create(
+            host=self.host,
+            title="Atomic Wallet Charger",
+            price_per_hour=Decimal("200.00"),
+            is_active=True,
+            is_approved=True,
+        )
+        end = timezone.now().replace(second=0, microsecond=0) - timedelta(hours=1)
+        Booking.objects.create(
+            driver=self.driver,
+            charger=self.charger,
+            start=end - timedelta(hours=1),
+            end=end,
+            amount=Decimal("222.22"),
+            platform_fee=Decimal("22.22"),
+            host_earning=Decimal("200.00"),
+            status=Booking.STATUS_PAID,
+        )
+
+    def test_create_withdrawal_locks_host_row_inside_atomic_block(self):
+        lock_calls = []
+        original_sfu = User.objects.select_for_update
+
+        def spy_sfu(*args, **kwargs):
+            lock_calls.append(connection.in_atomic_block)
+            return original_sfu(*args, **kwargs)
+
+        outcomes = []
+        with patch.object(User.objects, "select_for_update", side_effect=spy_sfu):
+            for _ in range(2):
+                try:
+                    wr = create_withdrawal_request(
+                        self.host, Decimal("150.00"), "upi", "host@upi"
+                    )
+                    outcomes.append(("ok", wr.id))
+                except ValidationError:
+                    outcomes.append(("rejected", None))
+
+        self.assertEqual(lock_calls, [True, True])
+        self.assertEqual([o[0] for o in outcomes], ["ok", "rejected"])
+        self.assertEqual(WithdrawalRequest.objects.filter(host=self.host).count(), 1)

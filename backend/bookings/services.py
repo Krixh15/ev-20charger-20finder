@@ -1,19 +1,19 @@
 import hmac
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import razorpay
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 from razorpay.errors import GatewayError, SignatureVerificationError
 
 from accounts.models import User
 from chargers.models import Charger
 
-from .models import Booking
+from .models import Booking, WithdrawalRequest
 
 MIN_DURATION_SECONDS = Decimal("1800")  # 30 minutes
 MAX_DURATION_SECONDS = Decimal("86400")  # 24 hours
@@ -22,6 +22,7 @@ CANCELLATION_CUTOFF = timedelta(hours=1)
 TWO_PLACES = Decimal("0.01")
 PAISE_MULTIPLIER = Decimal("100")
 MAX_AMOUNT = Decimal("999999.99")
+MIN_WITHDRAWAL_AMOUNT = Decimal("100.00")
 DUMMY_ORDER_PREFIX = "order_dummy_"
 
 
@@ -278,8 +279,7 @@ def finalize_booking_payment(
             if update_fields:
                 booking.save(update_fields=update_fields)
         else:
-            hold_expired = booking.expires_at is None or booking.expires_at <= now
-            if hold_expired and _has_overlapping_active_booking(
+            if _has_overlapping_active_booking(
                 charger, booking.start, booking.end, now, exclude_pk=booking.pk
             ):
                 booking.status = Booking.STATUS_CANCELLED
@@ -289,10 +289,17 @@ def finalize_booking_payment(
                 if backfilled_order_id:
                     update_fields.append("razorpay_order_id")
                 booking.save(update_fields=update_fields)
-                conflict_message = (
-                    "Booking hold expired and the slot was taken by another driver; "
-                    "a refund has been requested."
-                )
+                hold_expired = booking.expires_at is None or booking.expires_at <= now
+                if hold_expired:
+                    conflict_message = (
+                        "Booking hold expired and the slot was taken by another driver; "
+                        "a refund has been requested."
+                    )
+                else:
+                    conflict_message = (
+                        "This slot is already taken by another driver; "
+                        "a refund has been requested."
+                    )
             else:
                 booking.status = Booking.STATUS_PAID
                 booking.razorpay_payment_id = payment_id
@@ -326,3 +333,92 @@ def cancel_paid_booking(booking: Booking, actor: User) -> Booking:
         locked.refund_status = Booking.REFUND_REQUESTED
         locked.save(update_fields=["status", "refund_status"])
         return locked
+
+
+def _sum_decimal(qs, field_name: str) -> Decimal:
+    total = qs.aggregate(total=Sum(field_name))["total"]
+    if total is None:
+        return Decimal("0.00")
+    return total.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def get_host_wallet_summary(host: User) -> dict:
+    now = timezone.now()
+    host_bookings = Booking.objects.filter(charger__host=host)
+    pending_balance = _sum_decimal(
+        host_bookings.filter(status=Booking.STATUS_PAID, end__gt=now),
+        "host_earning",
+    )
+    total_earned = _sum_decimal(
+        host_bookings.filter(
+            status__in=[Booking.STATUS_PAID, Booking.STATUS_COMPLETED],
+            end__lte=now,
+        ),
+        "host_earning",
+    )
+    reserved_or_paid_out = _sum_decimal(
+        WithdrawalRequest.objects.filter(
+            host=host,
+            status__in=[
+                WithdrawalRequest.STATUS_PENDING,
+                WithdrawalRequest.STATUS_PAID,
+            ],
+        ),
+        "amount",
+    )
+    withdrawable_balance = total_earned - reserved_or_paid_out
+    return {
+        "pending_balance": pending_balance,
+        "withdrawable_balance": withdrawable_balance,
+        "total_earned": total_earned,
+        "reserved_or_paid_out": reserved_or_paid_out,
+    }
+
+
+def create_withdrawal_request(
+    host: User,
+    amount: Decimal,
+    payout_method: str,
+    payout_destination: str,
+) -> WithdrawalRequest:
+    method = (payout_method or "").strip().lower()
+    if method not in (WithdrawalRequest.METHOD_UPI, WithdrawalRequest.METHOD_BANK):
+        raise ValidationError("Payout method must be 'upi' or 'bank'.")
+
+    destination = (payout_destination or "").strip()
+    if not destination:
+        raise ValidationError("Payout destination is required.")
+    if len(destination) > 255:
+        raise ValidationError("Payout destination must be at most 255 characters.")
+
+    try:
+        parsed_amount = amount if isinstance(amount, Decimal) else Decimal(str(amount))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValidationError("Amount must be a valid decimal.") from exc
+
+    if not parsed_amount.is_finite():
+        raise ValidationError("Amount must be a valid decimal.")
+    quantized_amount = parsed_amount.quantize(TWO_PLACES)
+    if parsed_amount != quantized_amount:
+        raise ValidationError("Amount can have at most 2 decimal places.")
+    if quantized_amount < MIN_WITHDRAWAL_AMOUNT:
+        raise ValidationError("Minimum withdrawal amount is ₹100.00.")
+
+    with transaction.atomic():
+        locked_host = User.objects.select_for_update().get(pk=host.pk)
+        if locked_host.role != User.ROLE_HOST:
+            raise PermissionDenied("Only hosts can request withdrawals.")
+
+        summary = get_host_wallet_summary(locked_host)
+        if quantized_amount > summary["withdrawable_balance"]:
+            raise ValidationError(
+                "Withdrawal amount exceeds your withdrawable balance."
+            )
+
+        return WithdrawalRequest.objects.create(
+            host=locked_host,
+            amount=quantized_amount,
+            payout_method=method,
+            payout_destination=destination,
+            status=WithdrawalRequest.STATUS_PENDING,
+        )

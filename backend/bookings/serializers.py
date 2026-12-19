@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Booking
+from .models import Booking, WithdrawalRequest
 
 
 class CreateBookingSerializer(serializers.Serializer):
@@ -55,3 +55,32 @@ class BookingSerializer(serializers.ModelSerializer):
 
     def get_driver_name(self, obj) -> str:
         return obj.driver.first_name or obj.driver.email
+
+
+class WalletSummarySerializer(serializers.Serializer):
+    pending_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    withdrawable_balance = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    total_earned = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    reserved_or_paid_out = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+
+
+class CreateWithdrawalSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=10, decimal_places=2)
+    payout_method = serializers.CharField(max_length=10)
+    payout_destination = serializers.CharField(max_length=255, allow_blank=True)
+
+
+class WithdrawalRequestSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = WithdrawalRequest
+        fields = [
+            "id",
+            "amount",
+            "payout_method",
+            "payout_destination",
+            "status",
+            "admin_note",
+            "created_at",
+            "processed_at",
+        ]
+        read_only_fields = fields
