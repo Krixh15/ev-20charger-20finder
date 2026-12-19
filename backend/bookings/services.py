@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import razorpay
+import requests
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -24,6 +25,13 @@ PAISE_MULTIPLIER = Decimal("100")
 MAX_AMOUNT = Decimal("999999.99")
 MIN_WITHDRAWAL_AMOUNT = Decimal("100.00")
 DUMMY_ORDER_PREFIX = "order_dummy_"
+RAZORPAY_TIMEOUT_SECONDS = 10
+
+
+class _TimeoutSession(requests.Session):
+    def request(self, *args, **kwargs):
+        kwargs.setdefault("timeout", RAZORPAY_TIMEOUT_SECONDS)
+        return super().request(*args, **kwargs)
 
 
 class ConflictError(Exception):
@@ -75,7 +83,7 @@ def _get_razorpay_client() -> razorpay.Client:
     key_id, key_secret, dummy_mode = _payment_mode()
     if dummy_mode:
         raise PaymentConfigurationError("Razorpay client is unavailable in dummy mode.")
-    return razorpay.Client(auth=(key_id, key_secret))
+    return razorpay.Client(auth=(key_id, key_secret), session=_TimeoutSession())
 
 
 def create_booking_atomic(

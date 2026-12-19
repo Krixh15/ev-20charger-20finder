@@ -595,6 +595,46 @@ class ChargersApiTests(TestCase):
         bad_lat = self.client.patch(f"/api/host/chargers/{charger.id}/", {"lat": 120}, format="json")
         self.assertEqual(bad_lat.status_code, 400)
 
+        # Half-set coordinates rejected on POST and PATCH
+        half_post_lat = self.client.post(
+            "/api/host/chargers/",
+            {
+                "title": "Half Coords Post",
+                "address": "10 Main Rd",
+                "lat": 12.9716,
+                "plug_type": "type2",
+                "price_per_hour": "50.00",
+            },
+            format="json",
+        )
+        self.assertEqual(half_post_lat.status_code, 400)
+        half_post_lng = self.client.post(
+            "/api/host/chargers/",
+            {
+                "title": "Half Coords Post Lng",
+                "address": "10 Main Rd",
+                "lng": 77.5946,
+                "plug_type": "type2",
+                "price_per_hour": "50.00",
+            },
+            format="json",
+        )
+        self.assertEqual(half_post_lng.status_code, 400)
+
+        no_coord_charger = self._create_charger(host=self.host, lat=None, lng=None)
+        half_patch_add = self.client.patch(
+            f"/api/host/chargers/{no_coord_charger.id}/",
+            {"lat": 12.9716},
+            format="json",
+        )
+        self.assertEqual(half_patch_add.status_code, 400)
+        half_patch_clear = self.client.patch(
+            f"/api/host/chargers/{charger.id}/",
+            {"lat": None},
+            format="json",
+        )
+        self.assertEqual(half_patch_clear.status_code, 400)
+
         # Paid booking blocks deletion
         now = timezone.now()
         booking = Booking.objects.create(

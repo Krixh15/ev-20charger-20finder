@@ -22,7 +22,7 @@ class UserSerializer(serializers.ModelSerializer):
 
 class SignupSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150, allow_blank=False, trim_whitespace=True)
-    email = serializers.EmailField()
+    email = serializers.EmailField(max_length=150)
     password = serializers.CharField(write_only=True, allow_blank=False, trim_whitespace=False)
     role = serializers.ChoiceField(choices=PUBLIC_ROLE_CHOICES)
 
@@ -46,7 +46,7 @@ class SignupSerializer(serializers.Serializer):
 
 
 class VerifyOtpSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    email = serializers.EmailField(max_length=150)
     otp = serializers.CharField(allow_blank=False, max_length=32, trim_whitespace=True)
 
     def validate_email(self, value):
@@ -54,7 +54,7 @@ class VerifyOtpSerializer(serializers.Serializer):
 
 
 class LoginSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    email = serializers.EmailField(max_length=150)
     password = serializers.CharField(write_only=True, allow_blank=False, trim_whitespace=False)
 
     def validate_email(self, value):

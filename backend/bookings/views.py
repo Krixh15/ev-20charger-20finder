@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -40,6 +41,8 @@ from .services import (
     finalize_booking_payment,
     get_host_wallet_summary,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _validation_error_detail(exc: ValidationError) -> str:
@@ -115,6 +118,7 @@ def create_order_view(request, pk: int):
             status=status.HTTP_400_BAD_REQUEST,
         )
     except (BadRequestError, GatewayError, ServerError, OSError):
+        logger.exception("Razorpay order creation failed for booking %s", booking.pk)
         return Response(
             {"detail": "Unable to create payment order."},
             status=status.HTTP_502_BAD_GATEWAY,

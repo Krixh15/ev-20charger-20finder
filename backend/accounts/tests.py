@@ -117,6 +117,24 @@ class AuthApiTests(TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertEqual(len(mail.outbox), 0)
 
+    def test_signup_rejects_email_longer_than_150_chars(self):
+        long_email = f"{'a' * 139}@example.com"
+        self.assertEqual(len(long_email), 151)
+
+        res = self.client.post(
+            "/api/auth/signup/",
+            {
+                "name": "Long Email",
+                "email": long_email,
+                "password": "StrongPassword1!",
+                "role": User.ROLE_DRIVER,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("email", res.data)
+        self.assertEqual(len(mail.outbox), 0)
+
     def test_signup_stores_hashed_password_and_otp_not_plaintext_and_sends_email(self):
         password = "StrongPassword1!"
         otp = self._signup_and_get_otp(email="USER@Example.com", password=password)

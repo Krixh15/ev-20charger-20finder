@@ -12,7 +12,7 @@ from django.db.models import ProtectedError
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import resolve
 from django.utils import timezone
-from razorpay.errors import SignatureVerificationError
+from razorpay.errors import GatewayError, SignatureVerificationError
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -22,6 +22,8 @@ from .admin import BookingAdmin, WithdrawalRequestAdmin
 from .models import Booking, WithdrawalRequest
 from .services import (
     ConflictError,
+    RAZORPAY_TIMEOUT_SECONDS,
+    _get_razorpay_client,
     create_booking_atomic,
     create_withdrawal_request,
     get_host_wallet_summary,
@@ -223,6 +225,7 @@ class BookingApiTests(TestCase):
             unapproved_host_charger.id,
             inactive_host_charger.id,
             999999,
+            10**25,
         ):
             res = self.client.post(
                 "/api/bookings/",
@@ -763,6 +766,28 @@ class BookingPaymentAndCancellationTests(TestCase):
                 f"/api/bookings/{booking2.id}/create-order/", {}, format="json"
             )
         self.assertEqual(res_prod.status_code, 503)
+
+    def test_create_order_logs_exception_on_gateway_failure_and_sets_timeout(self):
+        client = _get_razorpay_client()
+        with patch("requests.Session.request", return_value=MagicMock()) as mock_request:
+            client.session.post("https://api.razorpay.com/v1/orders", data="{}")
+        self.assertEqual(mock_request.call_args.kwargs.get("timeout"), RAZORPAY_TIMEOUT_SECONDS)
+
+        self.client.force_login(self.driver)
+        booking = self._create_booking(amount=Decimal("50.00"), order_id="")
+        mock_client = MagicMock()
+        mock_client.order.create.side_effect = GatewayError("gateway down")
+        with (
+            patch("bookings.services._get_razorpay_client", return_value=mock_client),
+            self.assertLogs("bookings.views", level="ERROR") as log_ctx,
+        ):
+            res = self.client.post(f"/api/bookings/{booking.id}/create-order/", {}, format="json")
+
+        self.assertEqual(res.status_code, 502)
+        self.assertTrue(
+            any(f"Razorpay order creation failed for booking {booking.pk}" in m for m in log_ctx.output),
+            log_ctx.output,
+        )
 
     def test_expired_hold_taken_by_other_driver_requests_refund(self):
         # Booking A hold expires -> driver B creates PAID booking -> driver A payment arrives

@@ -4,7 +4,7 @@ from .models import Booking, WithdrawalRequest
 
 
 class CreateBookingSerializer(serializers.Serializer):
-    charger_id = serializers.IntegerField(min_value=1)
+    charger_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
     start = serializers.DateTimeField()
     end = serializers.DateTimeField()
 

@@ -97,6 +97,13 @@ class HostChargerSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Photo URL must be an http(s) URL or relative path.")
         return url
 
+    def validate(self, attrs):
+        lat = attrs["lat"] if "lat" in attrs else getattr(self.instance, "lat", None)
+        lng = attrs["lng"] if "lng" in attrs else getattr(self.instance, "lng", None)
+        if (lat is None) != (lng is None):
+            raise serializers.ValidationError("Latitude and longitude must be provided together.")
+        return attrs
+
     def update(self, instance, validated_data):
         location_changed = any(
             field in validated_data and validated_data[field] != getattr(instance, field)
