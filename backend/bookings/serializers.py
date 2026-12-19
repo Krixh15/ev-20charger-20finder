@@ -9,6 +9,17 @@ class CreateBookingSerializer(serializers.Serializer):
     end = serializers.DateTimeField()
 
 
+class ConfirmPaymentSerializer(serializers.Serializer):
+    razorpay_payment_id = serializers.CharField(max_length=200)
+    razorpay_order_id = serializers.CharField(max_length=200)
+    razorpay_signature = serializers.CharField(
+        max_length=512,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+
+
 class BookingSerializer(serializers.ModelSerializer):
     charger_id = serializers.IntegerField(read_only=True)
     charger_title = serializers.CharField(source="charger.title", read_only=True)

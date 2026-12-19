@@ -1,17 +1,23 @@
+import hashlib
+import hmac
+import json
 from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from django.contrib.admin.sites import AdminSite
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db.models import ProtectedError
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from razorpay.errors import SignatureVerificationError
 from rest_framework.test import APIClient
 
 from accounts.models import User
 from chargers.models import Charger
 
+from .admin import BookingAdmin
 from .models import Booking
 from .services import ConflictError, create_booking_atomic
 
@@ -157,6 +163,21 @@ class BookingApiTests(TestCase):
         self.assertEqual(booking.platform_fee, Decimal("2.50"))
         self.assertEqual(booking.host_earning, Decimal("22.51"))
         self.assertEqual(booking.platform_fee + booking.host_earning, booking.amount)
+
+        # 40m (2400s) * 100.05 / 3600 = 66.70 exact (multiply before dividing to avoid drift)
+        drift_charger = Charger.objects.create(
+            host=self.host,
+            title="Drift Free Charger",
+            plug_type="type2",
+            price_per_hour=Decimal("100.05"),
+            is_active=True,
+            is_approved=True,
+        )
+        s3, e3 = self._window(start_offset_minutes=240, duration_minutes=40)
+        booking3 = create_booking_atomic(self.driver, drift_charger.id, s3, e3)
+        self.assertEqual(booking3.amount, Decimal("66.70"))
+        self.assertEqual(booking3.platform_fee, Decimal("6.67"))
+        self.assertEqual(booking3.host_earning, Decimal("60.03"))
 
     def test_booking_rejects_unapproved_paused_self_or_short_slots(self):
         unapproved = Charger.objects.create(
@@ -467,3 +488,464 @@ class BookingAtomicityTests(TransactionTestCase):
         self.assertEqual(lock_calls, [True, True])
         self.assertEqual([o[0] for o in outcomes], ["ok", "conflict"])
         self.assertEqual(Booking.objects.filter(charger=self.charger).count(), 1)
+
+
+@override_settings(
+    DEBUG=False,
+    RAZORPAY_KEY_ID="rzp_test_key123",
+    RAZORPAY_KEY_SECRET="rzp_test_secret456",
+    RAZORPAY_WEBHOOK_SECRET="whsec_test_789",
+    PLATFORM_FEE_PERCENT=Decimal("10.00"),
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    SECURE_SSL_REDIRECT=False,
+)
+class BookingPaymentAndCancellationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.host = User.objects.create_user(
+            username="host@example.com",
+            email="host@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_HOST,
+            is_approved=True,
+        )
+        self.driver = User.objects.create_user(
+            username="driver@example.com",
+            email="driver@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_DRIVER,
+            is_approved=True,
+        )
+        self.other_driver = User.objects.create_user(
+            username="driver2@example.com",
+            email="driver2@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_DRIVER,
+            is_approved=True,
+        )
+        self.admin = User.objects.create_user(
+            username="admin@example.com",
+            email="admin@example.com",
+            password="StrongPassword1!",
+            role=User.ROLE_ADMIN,
+            is_approved=True,
+            is_staff=True,
+        )
+        self.charger = Charger.objects.create(
+            host=self.host,
+            title="Koramangala Fast Charger",
+            plug_type="ccs",
+            price_per_hour=Decimal("100.00"),
+            is_active=True,
+            is_approved=True,
+        )
+
+    def _create_booking(
+        self,
+        driver=None,
+        start_offset_minutes=120,
+        duration_minutes=60,
+        amount=Decimal("100.00"),
+        status=Booking.STATUS_CREATED,
+        expires_offset_minutes=15,
+        order_id="order_test_1",
+        payment_id="",
+        refund_status=Booking.REFUND_NONE,
+    ):
+        now = timezone.now()
+        start = now.replace(second=0, microsecond=0) + timedelta(minutes=start_offset_minutes)
+        end = start + timedelta(minutes=duration_minutes)
+        expires_at = (
+            now + timedelta(minutes=expires_offset_minutes)
+            if expires_offset_minutes is not None
+            else None
+        )
+        return Booking.objects.create(
+            driver=driver or self.driver,
+            charger=self.charger,
+            start=start,
+            end=end,
+            amount=amount,
+            platform_fee=Decimal("0.00"),
+            host_earning=amount,
+            status=status,
+            expires_at=expires_at,
+            razorpay_order_id=order_id,
+            razorpay_payment_id=payment_id,
+            refund_status=refund_status,
+        )
+
+    def _sign_webhook(self, raw_body: bytes, secret: str = "whsec_test_789") -> str:
+        return hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+    def _sign_payment(self, order_id: str, payment_id: str, secret: str = "rzp_test_secret456") -> str:
+        msg = f"{order_id}|{payment_id}".encode("utf-8")
+        return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+    def test_confirm_payment_rejects_unauthenticated_wrong_user_or_bad_signature(self):
+        booking = self._create_booking(order_id="order_sig_1")
+
+        # Unauthenticated -> 401
+        res_unauth = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_1",
+                "razorpay_order_id": "order_sig_1",
+                "razorpay_signature": "bad",
+            },
+            format="json",
+        )
+        self.assertEqual(res_unauth.status_code, 401)
+
+        # Wrong user -> 403 or 404
+        self.client.force_login(self.other_driver)
+        res_wrong = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_1",
+                "razorpay_order_id": "order_sig_1",
+                "razorpay_signature": self._sign_payment("order_sig_1", "pay_1"),
+            },
+            format="json",
+        )
+        self.assertIn(res_wrong.status_code, (403, 404))
+
+        # Owner with mismatched order_id -> 400
+        self.client.force_login(self.driver)
+        res_order_mismatch = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_1",
+                "razorpay_order_id": "order_other",
+                "razorpay_signature": self._sign_payment("order_other", "pay_1"),
+            },
+            format="json",
+        )
+        self.assertEqual(res_order_mismatch.status_code, 400)
+
+        # Owner with invalid signature -> 400
+        mock_client = MagicMock()
+        mock_client.utility.verify_payment_signature.side_effect = SignatureVerificationError(
+            "bad sig"
+        )
+        with patch("bookings.services._get_razorpay_client", return_value=mock_client):
+            res_bad_sig = self.client.post(
+                f"/api/bookings/{booking.id}/confirm-payment/",
+                {
+                    "razorpay_payment_id": "pay_1",
+                    "razorpay_order_id": "order_sig_1",
+                    "razorpay_signature": "forged",
+                },
+                format="json",
+            )
+        self.assertEqual(res_bad_sig.status_code, 400)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.STATUS_CREATED)
+        self.assertEqual(booking.razorpay_payment_id, "")
+
+        # Owner with valid signature -> 200 and PAID
+        good_sig = self._sign_payment("order_sig_1", "pay_valid_1")
+        res_ok = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_valid_1",
+                "razorpay_order_id": "order_sig_1",
+                "razorpay_signature": good_sig,
+            },
+            format="json",
+        )
+        self.assertEqual(res_ok.status_code, 200, res_ok.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.STATUS_PAID)
+        self.assertEqual(booking.razorpay_payment_id, "pay_valid_1")
+
+        # Replaying with forged signature on an already-PAID booking still fails
+        res_replay_bad = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_valid_1",
+                "razorpay_order_id": "order_sig_1",
+                "razorpay_signature": "forged",
+            },
+            format="json",
+        )
+        self.assertEqual(res_replay_bad.status_code, 400)
+
+        # Replaying with valid signature and same payment_id is idempotent (200)
+        res_replay_ok = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_valid_1",
+                "razorpay_order_id": "order_sig_1",
+                "razorpay_signature": good_sig,
+            },
+            format="json",
+        )
+        self.assertEqual(res_replay_ok.status_code, 200)
+
+    def test_create_order_rejects_already_paid_booking_and_uses_decimal_paise(self):
+        self.client.force_login(self.driver)
+        booking = self._create_booking(amount=Decimal("19.99"), order_id="")
+
+        mock_client = MagicMock()
+        mock_client.order.create.return_value = {"id": "order_rzp_1999"}
+        with patch("bookings.services._get_razorpay_client", return_value=mock_client):
+            res = self.client.post(f"/api/bookings/{booking.id}/create-order/", {}, format="json")
+
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["order_id"], "order_rzp_1999")
+        self.assertEqual(res.data["amount_paise"], 1999)
+        self.assertEqual(res.data["key_id"], "rzp_test_key123")
+        self.assertFalse(res.data["dummy_mode"])
+        mock_client.order.create.assert_called_once()
+        created_payload = mock_client.order.create.call_args[0][0]
+        self.assertEqual(created_payload["amount"], 1999)
+        self.assertEqual(created_payload["currency"], "INR")
+
+        # Calling create-order again reuses the saved order without calling Razorpay again
+        mock_client.order.create.reset_mock()
+        with patch("bookings.services._get_razorpay_client", return_value=mock_client):
+            res_reuse = self.client.post(
+                f"/api/bookings/{booking.id}/create-order/", {}, format="json"
+            )
+        self.assertEqual(res_reuse.status_code, 200)
+        self.assertEqual(res_reuse.data["order_id"], "order_rzp_1999")
+        mock_client.order.create.assert_not_called()
+
+        # Paid, cancelled, completed, and expired CREATED bookings -> 400
+        for kwargs in (
+            {"status": Booking.STATUS_PAID, "order_id": "order_paid"},
+            {"status": Booking.STATUS_CANCELLED, "order_id": "order_cancelled"},
+            {"status": Booking.STATUS_COMPLETED, "order_id": "order_completed"},
+            {"status": Booking.STATUS_CREATED, "expires_offset_minutes": -1, "order_id": "order_exp"},
+            {"status": Booking.STATUS_CREATED, "expires_offset_minutes": None, "order_id": "order_noexp"},
+        ):
+            b = self._create_booking(**kwargs)
+            r = self.client.post(f"/api/bookings/{b.id}/create-order/", {}, format="json")
+            self.assertEqual(r.status_code, 400, f"Expected 400 for {kwargs}, got {r.status_code}")
+
+    @override_settings(DEBUG=True, RAZORPAY_KEY_ID="", RAZORPAY_KEY_SECRET="")
+    def test_dummy_mode_only_when_debug_true_and_keys_empty(self):
+        self.client.force_login(self.driver)
+        booking = self._create_booking(amount=Decimal("50.00"), order_id="")
+        res = self.client.post(f"/api/bookings/{booking.id}/create-order/", {}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data["dummy_mode"])
+        self.assertEqual(res.data["amount_paise"], 5000)
+        self.assertEqual(res.data["key_id"], "")
+        self.assertTrue(res.data["order_id"].startswith("order_dummy_"))
+
+        # Confirm dummy payment succeeds in DEBUG=True with empty keys
+        res_confirm = self.client.post(
+            f"/api/bookings/{booking.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_dummy_1",
+                "razorpay_order_id": res.data["order_id"],
+                "razorpay_signature": "",
+            },
+            format="json",
+        )
+        self.assertEqual(res_confirm.status_code, 200, res_confirm.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.STATUS_PAID)
+
+        # In DEBUG=False with empty keys -> 503 configuration error
+        booking2 = self._create_booking(start_offset_minutes=240, amount=Decimal("50.00"), order_id="")
+        with override_settings(DEBUG=False, RAZORPAY_KEY_ID="", RAZORPAY_KEY_SECRET=""):
+            res_prod = self.client.post(
+                f"/api/bookings/{booking2.id}/create-order/", {}, format="json"
+            )
+        self.assertEqual(res_prod.status_code, 503)
+
+    def test_expired_hold_taken_by_other_driver_requests_refund(self):
+        # Booking A hold expires -> driver B creates PAID booking -> driver A payment arrives
+        booking_a = self._create_booking(
+            driver=self.driver,
+            start_offset_minutes=180,
+            duration_minutes=60,
+            expires_offset_minutes=-5,
+            order_id="order_driver_a",
+        )
+        Booking.objects.create(
+            driver=self.other_driver,
+            charger=self.charger,
+            start=booking_a.start,
+            end=booking_a.end,
+            amount=Decimal("100.00"),
+            status=Booking.STATUS_PAID,
+            razorpay_order_id="order_driver_b",
+            razorpay_payment_id="pay_driver_b",
+        )
+
+        self.client.force_login(self.driver)
+        sig_a = self._sign_payment("order_driver_a", "pay_late_a")
+        res = self.client.post(
+            f"/api/bookings/{booking_a.id}/confirm-payment/",
+            {
+                "razorpay_payment_id": "pay_late_a",
+                "razorpay_order_id": "order_driver_a",
+                "razorpay_signature": sig_a,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 409, res.data)
+        booking_a.refresh_from_db()
+        self.assertEqual(booking_a.status, Booking.STATUS_CANCELLED)
+        self.assertEqual(booking_a.refund_status, Booking.REFUND_REQUESTED)
+        self.assertEqual(booking_a.razorpay_payment_id, "pay_late_a")
+
+    def test_cancel_before_one_hour_requests_refund_and_within_one_hour_rejected(self):
+        far_booking = self._create_booking(
+            start_offset_minutes=120,
+            status=Booking.STATUS_PAID,
+            payment_id="pay_far",
+        )
+        near_booking = self._create_booking(
+            start_offset_minutes=30,
+            status=Booking.STATUS_PAID,
+            order_id="order_near",
+            payment_id="pay_near",
+        )
+        unpaid_booking = self._create_booking(
+            start_offset_minutes=180,
+            status=Booking.STATUS_CREATED,
+            order_id="order_unpaid",
+        )
+
+        # Wrong user cannot cancel
+        self.client.force_login(self.other_driver)
+        res_other = self.client.post(f"/api/bookings/{far_booking.id}/cancel/", {}, format="json")
+        self.assertIn(res_other.status_code, (403, 404))
+
+        # Owner cancels >1h before start -> 200 cancelled + refund requested
+        self.client.force_login(self.driver)
+        res_far = self.client.post(f"/api/bookings/{far_booking.id}/cancel/", {}, format="json")
+        self.assertEqual(res_far.status_code, 200, res_far.data)
+        far_booking.refresh_from_db()
+        self.assertEqual(far_booking.status, Booking.STATUS_CANCELLED)
+        self.assertEqual(far_booking.refund_status, Booking.REFUND_REQUESTED)
+
+        # Within 1h -> 400
+        res_near = self.client.post(f"/api/bookings/{near_booking.id}/cancel/", {}, format="json")
+        self.assertEqual(res_near.status_code, 400)
+        near_booking.refresh_from_db()
+        self.assertEqual(near_booking.status, Booking.STATUS_PAID)
+
+        # Unpaid -> 400
+        res_unpaid = self.client.post(
+            f"/api/bookings/{unpaid_booking.id}/cancel/", {}, format="json"
+        )
+        self.assertEqual(res_unpaid.status_code, 400)
+
+    def test_razorpay_webhook_marks_paid_idempotently(self):
+        booking = self._create_booking(order_id="order_wh_1", payment_id="")
+        body = json.dumps(
+            {
+                "event": "payment.captured",
+                "payload": {
+                    "payment": {
+                        "entity": {
+                            "id": "pay_wh_1",
+                            "order_id": "order_wh_1",
+                            "notes": {"booking_id": str(booking.id)},
+                        }
+                    }
+                },
+            }
+        ).encode("utf-8")
+
+        # Invalid signature -> 403
+        res_bad = self.client.post(
+            "/api/webhooks/razorpay/",
+            data=body,
+            content_type="application/json",
+            HTTP_X_RAZORPAY_SIGNATURE="invalid",
+        )
+        self.assertEqual(res_bad.status_code, 403)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.STATUS_CREATED)
+
+        # Missing webhook secret -> 403
+        valid_sig = self._sign_webhook(body)
+        with override_settings(RAZORPAY_WEBHOOK_SECRET=""):
+            res_nosecret = self.client.post(
+                "/api/webhooks/razorpay/",
+                data=body,
+                content_type="application/json",
+                HTTP_X_RAZORPAY_SIGNATURE=valid_sig,
+            )
+        self.assertEqual(res_nosecret.status_code, 403)
+
+        # Valid signature marks PAID
+        res_ok = self.client.post(
+            "/api/webhooks/razorpay/",
+            data=body,
+            content_type="application/json",
+            HTTP_X_RAZORPAY_SIGNATURE=valid_sig,
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.STATUS_PAID)
+        self.assertEqual(booking.razorpay_payment_id, "pay_wh_1")
+
+        # Replay returns 200 idempotently
+        res_replay = self.client.post(
+            "/api/webhooks/razorpay/",
+            data=body,
+            content_type="application/json",
+            HTTP_X_RAZORPAY_SIGNATURE=valid_sig,
+        )
+        self.assertEqual(res_replay.status_code, 200)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.STATUS_PAID)
+        self.assertEqual(booking.razorpay_payment_id, "pay_wh_1")
+
+        # Fallback lookup by notes.booking_id when order_id not yet saved
+        booking2 = self._create_booking(start_offset_minutes=240, order_id="", payment_id="")
+        body2 = json.dumps(
+            {
+                "event": "payment.captured",
+                "payload": {
+                    "payment": {
+                        "entity": {
+                            "id": "pay_wh_2",
+                            "order_id": "order_wh_2",
+                            "notes": {"booking_id": str(booking2.id)},
+                        }
+                    }
+                },
+            }
+        ).encode("utf-8")
+        res_notes = self.client.post(
+            "/api/webhooks/razorpay/",
+            data=body2,
+            content_type="application/json",
+            HTTP_X_RAZORPAY_SIGNATURE=self._sign_webhook(body2),
+        )
+        self.assertEqual(res_notes.status_code, 200)
+        booking2.refresh_from_db()
+        self.assertEqual(booking2.status, Booking.STATUS_PAID)
+        self.assertEqual(booking2.razorpay_order_id, "order_wh_2")
+        self.assertEqual(booking2.razorpay_payment_id, "pay_wh_2")
+
+    def test_booking_admin_mark_refunded_action(self):
+        requested = self._create_booking(
+            status=Booking.STATUS_CANCELLED,
+            refund_status=Booking.REFUND_REQUESTED,
+        )
+        untouched = self._create_booking(
+            start_offset_minutes=240,
+            status=Booking.STATUS_PAID,
+            refund_status=Booking.REFUND_NONE,
+            order_id="order_admin_2",
+        )
+        model_admin = BookingAdmin(Booking, AdminSite())
+        request = RequestFactory().post("/admin/bookings/booking/")
+        request.user = self.admin
+        with patch.object(model_admin, "message_user"):
+            model_admin.mark_refunded(request, Booking.objects.filter(pk__in=[requested.pk, untouched.pk]))
+
+        requested.refresh_from_db()
+        untouched.refresh_from_db()
+        self.assertEqual(requested.refund_status, Booking.REFUND_REFUNDED)
+        self.assertEqual(untouched.refund_status, Booking.REFUND_NONE)

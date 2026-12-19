@@ -1,11 +1,14 @@
+import hmac
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
+import razorpay
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from razorpay.errors import GatewayError, SignatureVerificationError
 
 from accounts.models import User
 from chargers.models import Charger
@@ -15,12 +18,19 @@ from .models import Booking
 MIN_DURATION_SECONDS = Decimal("1800")  # 30 minutes
 MAX_DURATION_SECONDS = Decimal("86400")  # 24 hours
 HOLD_DURATION = timedelta(minutes=15)
+CANCELLATION_CUTOFF = timedelta(hours=1)
 TWO_PLACES = Decimal("0.01")
+PAISE_MULTIPLIER = Decimal("100")
 MAX_AMOUNT = Decimal("999999.99")
+DUMMY_ORDER_PREFIX = "order_dummy_"
 
 
 class ConflictError(Exception):
-    """Raised when a requested booking window overlaps an active booking or hold."""
+    """Raised when a booking slot or payment state conflicts with an existing booking."""
+
+
+class PaymentConfigurationError(Exception):
+    """Raised when Razorpay credentials are missing outside DEBUG dummy mode."""
 
 
 def _duration_seconds(start: datetime, end: datetime) -> Decimal:
@@ -28,6 +38,43 @@ def _duration_seconds(start: datetime, end: datetime) -> Decimal:
     return Decimal(delta.days * 86400 + delta.seconds) + (
         Decimal(delta.microseconds) / Decimal("1000000")
     )
+
+
+def _has_overlapping_active_booking(
+    charger: Charger,
+    start: datetime,
+    end: datetime,
+    now: datetime,
+    exclude_pk: int | None = None,
+) -> bool:
+    qs = Booking.objects.filter(
+        charger=charger,
+        start__lt=end,
+        end__gt=start,
+    ).filter(
+        Q(status=Booking.STATUS_PAID)
+        | Q(status=Booking.STATUS_CREATED, expires_at__gt=now)
+    )
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.exists()
+
+
+def _payment_mode() -> tuple[str, str, bool]:
+    key_id = (getattr(settings, "RAZORPAY_KEY_ID", "") or "").strip()
+    key_secret = (getattr(settings, "RAZORPAY_KEY_SECRET", "") or "").strip()
+    if not key_id and not key_secret and settings.DEBUG:
+        return "", "", True
+    if not key_id or not key_secret:
+        raise PaymentConfigurationError("Payment gateway is not configured.")
+    return key_id, key_secret, False
+
+
+def _get_razorpay_client() -> razorpay.Client:
+    key_id, key_secret, dummy_mode = _payment_mode()
+    if dummy_mode:
+        raise PaymentConfigurationError("Razorpay client is unavailable in dummy mode.")
+    return razorpay.Client(auth=(key_id, key_secret))
 
 
 def create_booking_atomic(
@@ -61,6 +108,10 @@ def create_booking_atomic(
         except Charger.DoesNotExist as exc:
             raise ValidationError("Charger is not available for booking.") from exc
 
+        now = timezone.now()
+        if start < now:
+            raise ValidationError("Start time must be in the future.")
+
         host = charger.host
         if not host.is_approved or not host.is_active:
             raise ValidationError("Charger is not available for booking.")
@@ -68,27 +119,14 @@ def create_booking_atomic(
         if driver.pk == charger.host_id:
             raise ValidationError("You cannot book your own charger.")
 
-        has_overlap = (
-            Booking.objects.filter(
-                charger=charger,
-                start__lt=end,
-                end__gt=start,
-            )
-            .filter(
-                Q(status=Booking.STATUS_PAID)
-                | Q(status=Booking.STATUS_CREATED, expires_at__gt=now)
-            )
-            .exists()
-        )
-        if has_overlap:
+        if _has_overlapping_active_booking(charger, start, end, now):
             raise ConflictError(
                 "This charger is already booked for the selected time window."
             )
 
-        hours = duration_seconds / Decimal("3600")
-        gross_amount = (hours * charger.price_per_hour).quantize(
-            TWO_PLACES, rounding=ROUND_HALF_UP
-        )
+        gross_amount = (
+            (duration_seconds * charger.price_per_hour) / Decimal("3600")
+        ).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
         if gross_amount <= Decimal("0.00") or gross_amount > MAX_AMOUNT:
             raise ValidationError("Calculated booking amount is out of supported range.")
 
@@ -109,3 +147,182 @@ def create_booking_atomic(
             status=Booking.STATUS_CREATED,
             expires_at=now + HOLD_DURATION,
         )
+
+
+def create_razorpay_order_for_booking(booking: Booking) -> dict:
+    key_id, _, dummy_mode = _payment_mode()
+
+    with transaction.atomic():
+        locked = Booking.objects.select_for_update().get(pk=booking.pk)
+        now = timezone.now()
+
+        if locked.status != Booking.STATUS_CREATED:
+            raise ValidationError("Only pending bookings can initiate payment.")
+        if locked.expires_at is None or locked.expires_at <= now:
+            raise ValidationError("This booking hold has expired.")
+
+        amount_paise = int(
+            (locked.amount * PAISE_MULTIPLIER).to_integral_value(rounding=ROUND_HALF_UP)
+        )
+        if amount_paise <= 0:
+            raise ValidationError("Booking amount must be positive.")
+
+        if locked.razorpay_order_id:
+            return {
+                "order_id": locked.razorpay_order_id,
+                "amount_paise": amount_paise,
+                "key_id": key_id,
+                "dummy_mode": dummy_mode,
+            }
+
+        if dummy_mode:
+            order_id = f"{DUMMY_ORDER_PREFIX}{locked.pk}"
+        else:
+            client = _get_razorpay_client()
+            order = client.order.create(
+                {
+                    "amount": amount_paise,
+                    "currency": "INR",
+                    "receipt": f"booking_{locked.pk}",
+                    "notes": {"booking_id": str(locked.pk)},
+                }
+            )
+            order_id = str((order or {}).get("id") or "").strip()
+            if not order_id:
+                raise GatewayError("Invalid order response from payment gateway.")
+
+        locked.razorpay_order_id = order_id
+        locked.save(update_fields=["razorpay_order_id"])
+
+        return {
+            "order_id": order_id,
+            "amount_paise": amount_paise,
+            "key_id": key_id,
+            "dummy_mode": dummy_mode,
+        }
+
+
+def finalize_booking_payment(
+    booking_id: int,
+    payment_id: str,
+    order_id: str,
+    signature: str | None = None,
+    verify_signature: bool = True,
+) -> Booking:
+    payment_id = (payment_id or "").strip()
+    order_id = (order_id or "").strip()
+    signature = (signature or "").strip()
+
+    if not payment_id or not order_id:
+        raise ValidationError("Payment ID and order ID are required.")
+
+    conflict_message: str | None = None
+
+    with transaction.atomic():
+        charger_id = Booking.objects.values_list("charger_id", flat=True).get(
+            pk=booking_id
+        )
+        # Lock Charger before Booking to match create_booking_atomic lock ordering.
+        charger = Charger.objects.select_for_update().get(pk=charger_id)
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        now = timezone.now()
+
+        backfilled_order_id = False
+        if booking.razorpay_order_id:
+            if not hmac.compare_digest(booking.razorpay_order_id, order_id):
+                raise ValidationError("Payment order does not match this booking.")
+        elif verify_signature:
+            raise ValidationError("No payment order exists for this booking.")
+        else:
+            booking.razorpay_order_id = order_id
+            backfilled_order_id = True
+
+        if verify_signature:
+            _, _, dummy_mode = _payment_mode()
+            if dummy_mode:
+                if not booking.razorpay_order_id.startswith(DUMMY_ORDER_PREFIX):
+                    raise ValidationError("Invalid payment signature.")
+            else:
+                if not signature:
+                    raise ValidationError("Invalid payment signature.")
+                client = _get_razorpay_client()
+                try:
+                    client.utility.verify_payment_signature(
+                        {
+                            "razorpay_order_id": order_id,
+                            "razorpay_payment_id": payment_id,
+                            "razorpay_signature": signature,
+                        }
+                    )
+                except SignatureVerificationError as exc:
+                    raise ValidationError("Invalid payment signature.") from exc
+
+        if booking.status == Booking.STATUS_PAID:
+            if booking.razorpay_payment_id == payment_id:
+                return booking
+            conflict_message = "Booking is already paid with a different payment."
+        elif booking.status != Booking.STATUS_CREATED:
+            update_fields: list[str] = []
+            if backfilled_order_id:
+                update_fields.append("razorpay_order_id")
+            if booking.status == Booking.STATUS_CANCELLED:
+                if not booking.razorpay_payment_id:
+                    booking.razorpay_payment_id = payment_id
+                    update_fields.append("razorpay_payment_id")
+                if booking.refund_status == Booking.REFUND_NONE:
+                    booking.refund_status = Booking.REFUND_REQUESTED
+                    update_fields.append("refund_status")
+                conflict_message = "Booking was cancelled; a refund has been requested."
+            else:
+                conflict_message = "Booking can no longer accept payment."
+            if update_fields:
+                booking.save(update_fields=update_fields)
+        else:
+            hold_expired = booking.expires_at is None or booking.expires_at <= now
+            if hold_expired and _has_overlapping_active_booking(
+                charger, booking.start, booking.end, now, exclude_pk=booking.pk
+            ):
+                booking.status = Booking.STATUS_CANCELLED
+                booking.refund_status = Booking.REFUND_REQUESTED
+                booking.razorpay_payment_id = payment_id
+                update_fields = ["status", "refund_status", "razorpay_payment_id"]
+                if backfilled_order_id:
+                    update_fields.append("razorpay_order_id")
+                booking.save(update_fields=update_fields)
+                conflict_message = (
+                    "Booking hold expired and the slot was taken by another driver; "
+                    "a refund has been requested."
+                )
+            else:
+                booking.status = Booking.STATUS_PAID
+                booking.razorpay_payment_id = payment_id
+                update_fields = ["status", "razorpay_payment_id"]
+                if backfilled_order_id:
+                    update_fields.append("razorpay_order_id")
+                booking.save(update_fields=update_fields)
+                return booking
+
+    raise ConflictError(conflict_message)
+
+
+def cancel_paid_booking(booking: Booking, actor: User) -> Booking:
+    if booking.driver_id != actor.pk:
+        raise PermissionDenied("You can only cancel your own bookings.")
+
+    with transaction.atomic():
+        locked = Booking.objects.select_for_update().get(pk=booking.pk)
+        if locked.driver_id != actor.pk:
+            raise PermissionDenied("You can only cancel your own bookings.")
+        if locked.status != Booking.STATUS_PAID:
+            raise ValidationError("Only paid bookings can be cancelled.")
+
+        now = timezone.now()
+        if now > locked.start - CANCELLATION_CUTOFF:
+            raise ValidationError(
+                "Bookings can only be cancelled at least 1 hour before start time."
+            )
+
+        locked.status = Booking.STATUS_CANCELLED
+        locked.refund_status = Booking.REFUND_REQUESTED
+        locked.save(update_fields=["status", "refund_status"])
+        return locked
