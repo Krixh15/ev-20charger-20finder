@@ -1,0 +1,48 @@
+databases:
+  - name: ev-chargeshare-db
+    databaseName: ev_chargeshare
+    user: ev_chargeshare
+    plan: free
+
+services:
+  - type: web
+    name: ev-chargeshare
+    runtime: python
+    plan: free
+    buildCommand: "./build.sh"
+    startCommand: "gunicorn --chdir backend evcharge.wsgi:application"
+    envVars:
+      - key: DEBUG
+        value: "False"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ALLOWED_HOSTS
+        sync: false # Set to your Render hostname, e.g. ev-chargeshare.onrender.com
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ev-chargeshare-db
+          property: connectionString
+      - key: PLATFORM_FEE_PERCENT
+        value: "10.00"
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: OPENCHARGE_API_KEY
+        sync: false
+      - key: OPENCHARGE_COUNTRY
+        value: "IN"
+      - key: EMAIL_BACKEND
+        value: "django.core.mail.backends.smtp.EmailBackend"
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false

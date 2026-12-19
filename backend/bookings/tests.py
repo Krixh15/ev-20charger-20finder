@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.db.models import ProtectedError
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.urls import resolve
 from django.utils import timezone
 from razorpay.errors import SignatureVerificationError
 from rest_framework.test import APIClient
@@ -417,8 +418,9 @@ class BookingApiTests(TestCase):
 
     def test_legacy_bookings_routes_removed(self):
         self.client.force_login(self.driver)
-        self.assertEqual(self.client.get("/bookings/").status_code, 404)
-        self.assertEqual(self.client.post("/bookings/payment-callback/", {}).status_code, 404)
+        self.assertEqual(resolve("/bookings/").url_name, "spa_index")
+        self.assertEqual(resolve("/bookings/payment-callback/").url_name, "spa_index")
+        self.assertEqual(self.client.post("/bookings/payment-callback/", {}).status_code, 405)
 
     def test_booking_charger_fk_protects_deletion(self):
         start, end = self._window(start_offset_minutes=60, duration_minutes=60)
