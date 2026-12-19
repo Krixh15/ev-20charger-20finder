@@ -1,0 +1,46 @@
+from rest_framework import serializers
+
+from .models import Booking
+
+
+class CreateBookingSerializer(serializers.Serializer):
+    charger_id = serializers.IntegerField(min_value=1)
+    start = serializers.DateTimeField()
+    end = serializers.DateTimeField()
+
+
+class BookingSerializer(serializers.ModelSerializer):
+    charger_id = serializers.IntegerField(read_only=True)
+    charger_title = serializers.CharField(source="charger.title", read_only=True)
+    charger_address = serializers.CharField(source="charger.address", read_only=True)
+    charger_plug_type = serializers.CharField(source="charger.plug_type", read_only=True)
+    driver_id = serializers.IntegerField(read_only=True)
+    driver_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Booking
+        fields = [
+            "id",
+            "charger_id",
+            "charger_title",
+            "charger_address",
+            "charger_plug_type",
+            "driver_id",
+            "driver_name",
+            "start",
+            "end",
+            "amount",
+            "platform_fee",
+            "host_earning",
+            "status",
+            "expires_at",
+            "refund_status",
+            "razorpay_order_id",
+            "razorpay_payment_id",
+            "razorpay_refund_id",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_driver_name(self, obj) -> str:
+        return obj.driver.first_name or obj.driver.email

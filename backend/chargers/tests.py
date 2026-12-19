@@ -388,6 +388,38 @@ class ChargersApiTests(TestCase):
             amount=Decimal("120.00"),
             status=Booking.STATUS_PAID,
         )
+        # Unexpired created hold should block the slot
+        hold_start = day_start + timedelta(hours=13)
+        hold_end = day_start + timedelta(hours=14)
+        Booking.objects.create(
+            driver=self.driver,
+            charger=charger,
+            start=hold_start,
+            end=hold_end,
+            amount=Decimal("60.00"),
+            status=Booking.STATUS_CREATED,
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        # Expired created hold should be ignored
+        Booking.objects.create(
+            driver=self.driver,
+            charger=charger,
+            start=day_start + timedelta(hours=16),
+            end=day_start + timedelta(hours=17),
+            amount=Decimal("60.00"),
+            status=Booking.STATUS_CREATED,
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        # Legacy created hold with no expires_at should be ignored
+        Booking.objects.create(
+            driver=self.driver,
+            charger=charger,
+            start=day_start + timedelta(hours=18),
+            end=day_start + timedelta(hours=19),
+            amount=Decimal("60.00"),
+            status=Booking.STATUS_CREATED,
+            expires_at=None,
+        )
         # Non-paid should be ignored
         Booking.objects.create(
             driver=self.driver,
@@ -415,6 +447,7 @@ class ChargersApiTests(TestCase):
             [
                 {"start": day_start.isoformat(), "end": (day_start + timedelta(hours=2)).isoformat()},
                 {"start": mid_start.isoformat(), "end": mid_end.isoformat()},
+                {"start": hold_start.isoformat(), "end": hold_end.isoformat()},
             ],
         )
 
@@ -572,8 +605,23 @@ class ChargersApiTests(TestCase):
             amount=Decimal("60.00"),
             status=Booking.STATUS_PAID,
         )
-        self.assertEqual(self.client.delete(f"/api/host/chargers/{charger.id}/").status_code, 409)
+        res_paid_del = self.client.delete(f"/api/host/chargers/{charger.id}/")
+        self.assertEqual(res_paid_del.status_code, 409)
+        self.assertEqual(
+            res_paid_del.data["detail"],
+            "Chargers with bookings cannot be deleted; pause it instead.",
+        )
         self.assertTrue(Charger.objects.filter(pk=charger.id).exists())
+
+        # Any booking history (e.g. cancelled or created hold) also blocks deletion
+        booking.status = Booking.STATUS_CREATED
+        booking.expires_at = now + timedelta(minutes=10)
+        booking.save(update_fields=["status", "expires_at"])
+        self.assertEqual(self.client.delete(f"/api/host/chargers/{charger.id}/").status_code, 409)
+
+        booking.status = Booking.STATUS_CANCELLED
+        booking.save(update_fields=["status"])
+        self.assertEqual(self.client.delete(f"/api/host/chargers/{charger.id}/").status_code, 409)
 
         # Unbooked charger can be deleted
         booking.delete()

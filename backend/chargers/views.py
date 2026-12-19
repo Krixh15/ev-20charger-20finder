@@ -1,7 +1,7 @@
 import math
 from datetime import datetime, time, timedelta
 
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, ProtectedError, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -185,9 +185,10 @@ def charger_slots_view(request, pk: int):
     day_start = timezone.make_aware(datetime.combine(target_date, time.min), tz)
     day_end = day_start + timedelta(days=1)
 
-    # Task 4 will also include unexpired CREATED holds once Booking.expires_at is migrated.
+    now = timezone.now()
     bookings = charger.bookings.filter(
-        status=Booking.STATUS_PAID,
+        Q(status=Booking.STATUS_PAID)
+        | Q(status=Booking.STATUS_CREATED, expires_at__gt=now),
         start__lt=day_end,
         end__gt=day_start,
     ).order_by("start")
@@ -230,15 +231,17 @@ def host_charger_detail_view(request, pk: int):
         serializer.save()
         return Response(serializer.data)
 
-    if charger.bookings.filter(
-        status__in=[Booking.STATUS_PAID, Booking.STATUS_COMPLETED]
-    ).exists():
+    if charger.bookings.exists():
         return Response(
-            {
-                "detail": "Cannot delete a charger with paid or completed bookings. Pause it instead."
-            },
+            {"detail": "Chargers with bookings cannot be deleted; pause it instead."},
             status=status.HTTP_409_CONFLICT,
         )
 
-    charger.delete()
+    try:
+        charger.delete()
+    except ProtectedError:
+        return Response(
+            {"detail": "Chargers with bookings cannot be deleted; pause it instead."},
+            status=status.HTTP_409_CONFLICT,
+        )
     return Response(status=status.HTTP_204_NO_CONTENT)

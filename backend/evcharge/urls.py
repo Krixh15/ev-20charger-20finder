@@ -11,5 +11,5 @@ urlpatterns = [
     path("api/auth/", include("accounts.urls")),
     path("api/admin/overview/", admin_overview_view, name="admin_overview"),
     path("api/", include("chargers.urls")),
-    path("bookings/", include("bookings.urls")),
+    path("api/bookings/", include("bookings.urls")),
 ]
