@@ -231,6 +231,10 @@
   min-width: 190px;
 }
 
+.leaflet-popup-content p {
+  margin: 0;
+}
+
 .leaflet-container a.cs-popup-cta {
   color: hsl(var(--primary-foreground));
   text-decoration: none;

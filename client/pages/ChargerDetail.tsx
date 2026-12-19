@@ -72,7 +72,7 @@ function ChargerHeroMedia({ charger }: { charger: PrivateCharger }) {
   }
 
   return (
-    <div className="flex h-64 w-full items-center justify-center bg-gradient-to-br from-emerald-500/15 via-secondary to-primary/12 text-emerald-600 dark:text-emerald-400 sm:h-72">
+    <div className="flex h-64 w-full items-center justify-center bg-gradient-to-br from-emerald-500/15 via-secondary to-primary/[0.12] text-emerald-600 dark:text-emerald-400 sm:h-72">
       <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-background/85 shadow-apple-sm backdrop-blur-sm">
         <PlugZap className="h-10 w-10" strokeWidth={1.6} aria-hidden="true" />
       </div>
@@ -421,7 +421,7 @@ export default function ChargerDetail() {
 
           <div className="p-6 sm:p-7">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-1 text-emerald-700 dark:text-emerald-300">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2.5 py-1 text-emerald-700 dark:text-emerald-300">
                 <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                 Private Bookable
               </span>
@@ -763,7 +763,7 @@ export default function ChargerDetail() {
                     </div>
                   )}
 
-                  {hasLocalOverlap && !pendingBooking && (
+                  {hasLocalOverlap && (!pendingBooking || holdExpired) && (
                     <div
                       role="status"
                       className="flex items-start gap-2 rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200"
@@ -815,7 +815,7 @@ export default function ChargerDetail() {
                       authLoading ||
                       submitting ||
                       (Boolean(user) &&
-                        !pendingBooking &&
+                        (!pendingBooking || holdExpired) &&
                         (!estimate || Boolean(validationHint) || hasLocalOverlap))
                     }
                     onClick={() => void handleBookAndPay()}

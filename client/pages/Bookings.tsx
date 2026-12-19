@@ -28,11 +28,11 @@ import { cn } from "@/lib/utils";
 const STATUS_META: Record<BookingStatus, { label: string; className: string }> = {
   created: {
     label: "Payment pending",
-    className: "bg-amber-500/12 text-amber-800 dark:text-amber-200",
+    className: "bg-amber-500/[0.12] text-amber-800 dark:text-amber-200",
   },
   paid: {
     label: "Confirmed",
-    className: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+    className: "bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-300",
   },
   cancelled: {
     label: "Cancelled",
@@ -40,7 +40,7 @@ const STATUS_META: Record<BookingStatus, { label: string; className: string }> =
   },
   completed: {
     label: "Completed",
-    className: "bg-[#0071e3]/12 text-[#0071e3] dark:bg-[#0a84ff]/20 dark:text-[#60a5fa]",
+    className: "bg-[#0071e3]/[0.12] text-[#0071e3] dark:bg-[#0a84ff]/20 dark:text-[#60a5fa]",
   },
 };
 
@@ -88,19 +88,15 @@ export default function Bookings() {
     void loadBookings();
   }, [authLoading, user, loadBookings]);
 
+  const hasActiveHold = bookings.some((b) => b.status === "created" && !isHoldExpired(b, nowMs));
+  const hasCancellable = bookings.some((b) => b.status === "paid" && canCancelBooking(b, nowMs));
+
   useEffect(() => {
-    const needsTick = bookings.some(
-      (b) =>
-        (b.status === "created" && !isHoldExpired(b, nowMs)) ||
-        (b.status === "paid" && canCancelBooking(b, nowMs)),
-    );
-    if (!needsTick) return;
-    const intervalMs = bookings.some((b) => b.status === "created" && !isHoldExpired(b, nowMs))
-      ? 1000
-      : 15_000;
+    if (!hasActiveHold && !hasCancellable) return;
+    const intervalMs = hasActiveHold ? 1000 : 15_000;
     const timer = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(timer);
-  }, [bookings, nowMs]);
+  }, [hasActiveHold, hasCancellable]);
 
   const replaceBooking = (updated: BookingItem) => {
     setBookings((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
@@ -226,7 +222,7 @@ export default function Bookings() {
                 {confirmedCount} confirmed
               </span>
               {pendingCount > 0 && (
-                <span className="rounded-full bg-amber-500/12 px-3 py-1 tabular-nums text-amber-800 dark:text-amber-200">
+                <span className="rounded-full bg-amber-500/[0.12] px-3 py-1 tabular-nums text-amber-800 dark:text-amber-200">
                   {pendingCount} pending
                 </span>
               )}
@@ -300,7 +296,8 @@ export default function Bookings() {
               booking.status === "created" ? formatHoldRemaining(booking.expires_at, nowMs) : null;
             const cancellable = canCancelBooking(booking, nowMs);
             const isBusy = busyBookingId === booking.id;
-            const showDummyCard = dummyOrder?.bookingId === booking.id && !expired;
+            const showDummyCard =
+              booking.status === "created" && dummyOrder?.bookingId === booking.id && !expired;
             const showCancelConfirm = confirmCancelId === booking.id && cancellable;
 
             return (
@@ -332,8 +329,8 @@ export default function Bookings() {
                           className={cn(
                             "rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
                             booking.refund_status === "refunded"
-                              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                              : "bg-amber-500/12 text-amber-800 dark:text-amber-200",
+                              ? "bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-500/[0.12] text-amber-800 dark:text-amber-200",
                           )}
                         >
                           {REFUND_LABELS[booking.refund_status]}

@@ -173,7 +173,7 @@ function publicPricingBadgeClass(charger: PublicCharger): string {
     return "bg-[#0071e3]/10 text-[#0071e3] dark:bg-[#0a84ff]/20 dark:text-[#60a5fa]";
   }
   if (charger.pricing_type === "paid") {
-    return "bg-[#5856d6]/12 text-[#4c4ac4] dark:bg-[#5856d6]/25 dark:text-[#a5b4fc]";
+    return "bg-[#5856d6]/[0.12] text-[#4c4ac4] dark:bg-[#5856d6]/25 dark:text-[#a5b4fc]";
   }
   return "bg-secondary text-muted-foreground";
 }
@@ -227,7 +227,7 @@ function ChargerThumbnail({ charger }: { charger: PrivateCharger }) {
   }
 
   return (
-    <div className="flex h-44 w-full items-center justify-center bg-gradient-to-br from-emerald-500/12 via-secondary to-primary/10 text-emerald-600 dark:text-emerald-400">
+    <div className="flex h-44 w-full items-center justify-center bg-gradient-to-br from-emerald-500/[0.12] via-secondary to-primary/10 text-emerald-600 dark:text-emerald-400">
       <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-background/80 shadow-apple-sm backdrop-blur-sm">
         <PlugZap className="h-7 w-7" strokeWidth={1.75} aria-hidden="true" />
       </div>
@@ -274,11 +274,11 @@ export default function ChargerMap() {
       nextPlug: PlugFilter,
       force = false,
     ) => {
-      const distanceKm = distanceKmForZoom(zoom);
+      const isNationwide = zoom <= INDIA_CENTER.zoom;
       const query = buildChargersQuery({
-        lat,
-        lng,
-        distanceKm,
+        lat: isNationwide ? null : lat,
+        lng: isNationwide ? null : lng,
+        distanceKm: isNationwide ? undefined : distanceKmForZoom(zoom),
         plug: nextPlug,
         pricing: nextPricing,
       });
@@ -286,7 +286,6 @@ export default function ChargerMap() {
       if (!force && query === lastQueryRef.current) {
         return;
       }
-      lastQueryRef.current = query;
 
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -299,11 +298,13 @@ export default function ChargerMap() {
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
+        lastQueryRef.current = query;
         setPrivateChargers(data.private);
         setPublicChargers(data.public);
         setPublicError(Boolean(data.public_error));
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
+        lastQueryRef.current = null;
         setErrorMessage(
           err instanceof ApiError ? err.message : "Unable to load chargers right now.",
         );
