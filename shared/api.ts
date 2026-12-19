@@ -134,18 +134,3 @@ export interface HostWalletResponse {
   summary: WalletSummary;
   withdrawals: WithdrawalItem[];
 }
-
-/**
- * Legacy Open Charge Map type retained while ChargerMap.tsx awaits Task 8 migration.
- */
-export interface ChargerLocation {
-  ID: number;
-  AddressInfo: {
-    Latitude: number;
-    Longitude: number;
-    Title: string;
-    Town?: string;
-  };
-}
-
-export type ChargersResponse = ChargerLocation[];

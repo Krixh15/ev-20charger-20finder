@@ -1,67 +1,62 @@
+import { CalendarClock, MapPin, ShieldCheck } from "lucide-react";
 import ChargerMap from "@/components/ChargerMap";
-import { ModeToggle } from "@/components/ui/mode-toggle";
+
+const HIGHLIGHTS = [
+  {
+    icon: MapPin,
+    title: "Unified station map",
+    description:
+      "See public charging networks alongside verified private host stations in a single live view.",
+  },
+  {
+    icon: CalendarClock,
+    title: "Hourly slot booking",
+    description:
+      "Pick a date and exact time window, view busy slots live, and reserve without waiting in line.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Protected checkout",
+    description:
+      "Pay securely via Razorpay with instant confirmation and free cancellation up to 1 hour before start.",
+  },
+];
 
 export default function Index() {
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-900">
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-8 md:flex-row md:items-center md:justify-between">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
-              EV ChargeShare
-            </p>
-            <h1 className="mt-2 text-3xl font-semibold text-slate-900 dark:text-slate-100">
-              Find nearby chargers across India
-            </h1>
-            <p className="mt-3 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
-              Explore public EV charging locations powered by Open Charge Map.
-              Zoom in to discover stations and tap markers for details.
-            </p>
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 px-5 py-4 text-sm text-slate-600 shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              <p className="font-semibold text-slate-700 dark:text-slate-200">Tips</p>
-              <ul className="mt-2 list-disc space-y-1 pl-4">
-                <li>Use the scroll wheel to zoom into a city.</li>
-                <li>Tap a marker to view charger details.</li>
-                <li>Data refreshes from the server API.</li>
-              </ul>
-            </div>
-            <ModeToggle />
-          </div>
-        </div>
-      </header>
-      <main className="mx-auto w-full max-w-6xl px-6 py-10">
+    <main className="mx-auto w-full max-w-6xl px-4 pb-20 pt-10 sm:px-6 sm:pt-14">
+      <section className="mx-auto max-w-2xl animate-fade-up text-center">
+        <h1 className="text-4xl font-semibold tracking-display text-foreground sm:text-5xl sm:leading-[1.08]">
+          Charge anywhere across India.
+        </h1>
+        <p className="mt-4 text-base text-muted-foreground sm:text-lg">
+          Explore public chargers and book private host stations by the hour with transparent INR
+          pricing.
+        </p>
+      </section>
+
+      <div className="mt-10 animate-fade-up" style={{ animationDelay: "80ms" }}>
         <ChargerMap />
-        <div className="mt-8 grid gap-6 md:grid-cols-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Faster discovery
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              Pulls charger data from the backend so you can add caching,
-              filtering, or API keys without exposing them in the browser.
-            </p>
+      </div>
+
+      <section
+        aria-label="Platform highlights"
+        className="mt-16 grid gap-5 sm:grid-cols-3"
+      >
+        {HIGHLIGHTS.map(({ icon: Icon, title, description }, index) => (
+          <div
+            key={title}
+            style={{ animationDelay: `${140 + index * 60}ms` }}
+            className="animate-fade-up rounded-3xl surface-hairline bg-card p-6 shadow-apple-sm transition-all duration-300 ease-apple hover:-translate-y-0.5 hover:shadow-apple"
+          >
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-secondary text-foreground">
+              <Icon className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
+            </div>
+            <h2 className="mt-4 text-base font-semibold tracking-tight text-foreground">{title}</h2>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Driver friendly
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              Pinpoint stations with clear markers, then enrich them with
-              pricing or availability later.
-            </p>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Ready for growth
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              Add filters, user accounts, or bookings as the platform expands.
-            </p>
-          </div>
-        </div>
-      </main>
-    </div>
+        ))}
+      </section>
+    </main>
   );
 }

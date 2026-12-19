@@ -2,6 +2,8 @@ import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import Index from "./pages/Index";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
+import ChargerDetail from "./pages/ChargerDetail";
+import Bookings from "./pages/Bookings";
 import NotFound from "./pages/NotFound";
 import { ThemeProvider } from "./hooks/use-theme";
 import { AuthProvider } from "./hooks/use-auth";
@@ -35,24 +37,8 @@ function App() {
               <Route path="/" element={<Index />} />
               <Route path="/login" element={<Login />} />
               <Route path="/signup" element={<Signup />} />
-              <Route
-                path="/chargers/:id"
-                element={
-                  <RoutePlaceholder
-                    title="Charger Details"
-                    description="Hourly slot booking and checkout are coming next."
-                  />
-                }
-              />
-              <Route
-                path="/bookings"
-                element={
-                  <RoutePlaceholder
-                    title="My Bookings"
-                    description="Your upcoming and past charging sessions will appear here."
-                  />
-                }
-              />
+              <Route path="/chargers/:id" element={<ChargerDetail />} />
+              <Route path="/bookings" element={<Bookings />} />
               <Route
                 path="/host"
                 element={
