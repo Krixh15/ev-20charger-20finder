@@ -1,0 +1,15 @@
+node_modules/
+.venv/
+venv/
+*.pyc
+__pycache__/
+.env
+*.local
+.DS_Store
+db.sqlite3
+backend/db.sqlite3
+backend/staticfiles/
+backend/static/spa/
+dist/
+.worktrees/
+.superpowers/

@@ -1,213 +1,169 @@
-# ⚡ EV ChargeShare
+# EV ChargeShare
 
-> A community-driven platform for smart EV charging access — connect private charger owners with nearby EV drivers.
-
-![React](https://img.shields.io/badge/React-20232A?style=flat&logo=react&logoColor=61DAFB)
-![Django](https://img.shields.io/badge/Django-092E20?style=flat&logo=django&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-316192?style=flat&logo=postgresql&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite-646CFF?style=flat&logo=vite&logoColor=white)
-![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=flat&logo=tailwind-css&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-yellow.svg)
-
-EV ChargeShare bridges the gap between underutilized private chargers and EV drivers struggling to find available charging points. Hosts list their chargers; drivers discover, book, and charge — with zero double-booking guaranteed by an atomic conflict resolution algorithm.
+A single-origin full-stack EV charging marketplace built with React, Vite, Django REST Framework, and PostgreSQL. Drivers discover both public charging stations (via OpenChargeMap) and approved private host chargers on a unified Leaflet map, reserve hourly slots atomically, and pay via Razorpay. Hosts list chargers, track bookings, view their ledger-backed wallet, and request manual withdrawals approved in Django Admin.
 
 ---
 
 ## Features
 
-| Feature | Description |
-|---|---|
-| 🗺️ Map-based discovery | Interactive Leaflet map with radius filtering and real-time charger markers |
-| 📅 Time-slot booking | Granular availability calendars with instant booking confirmation |
-| 🔒 Conflict resolution | Atomic FCFS algorithm eliminates double bookings under concurrent load |
-| 📍 Auto geolocation | Browser Geolocation API surfaces nearby chargers instantly on load |
-| 🧑‍💼 Host dashboard | Manage chargers, bookings, schedules, and earnings in one place |
-| 📡 Live availability | Real-time charger status so drivers never make wasted trips |
+- **Unified charger map**: Interactive Leaflet + OpenStreetMap view combining private host chargers with public stations from OpenChargeMap.
+- **Session + CSRF authentication**: Cookie-based DRF `SessionAuthentication` with OTP-verified signup and host approval controls.
+- **Atomic hourly booking**: Hourly slot pricing with database row-level locking (`SELECT FOR UPDATE`), temporary booking holds, and platform fee / host earning splits.
+- **Razorpay checkout & webhooks**: Server-side order creation, HMAC signature verification, webhook fallback at `/api/webhooks/razorpay/`, and 1-hour cancellation/refund rules.
+- **Host dashboard & wallet**: CRUD management for private chargers, ledger-based wallet balance, and withdrawal requests managed via Django Admin.
+- **Single-origin deployment**: Vite builds directly into `backend/static/spa/`, served by Django and WhiteNoise behind Gunicorn.
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────┐     REST API      ┌─────────────────────┐     ORM/SQL      ┌─────────────────────┐
-│     Frontend        │ ────────────────► │      Backend        │ ───────────────► │     Database        │
-│                     │                   │                     │                  │                     │
-│  React + Vite       │                   │  Django + DRF       │                  │  PostgreSQL (prod)  │
-│  Tailwind CSS       │                   │  JWT Auth           │                  │  SQLite (dev)       │
-│  Leaflet + OSM      │                   │  Booking Logic      │                  │                     │
-└─────────────────────┘                   └─────────────────────┘                  └─────────────────────┘
+Browser (React SPA)
+    │
+    ├── /static/spa/*  ──► WhiteNoise (compiled Vite bundle)
+    ├── /api/*         ──► Django REST Framework (Session + CSRF) ──► PostgreSQL / SQLite
+    ├── /admin/*       ──► Django Admin (host approval & payouts)
+    └── /*             ──► Django spa_index_view (serves backend/static/spa/index.html)
 ```
 
 ---
 
-## Getting Started
+## Local Development
 
 ### Prerequisites
 
 - Python 3.10+
-- Node.js 18+
-- PostgreSQL (for production) or SQLite (for development)
+- Node.js 20+
+- PostgreSQL (production) or SQLite (default for local development)
 
-### Installation
+### 1. Environment variables
+
+Copy `.env.example` to `.env` at the repository root and fill in the values you need:
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/your-username/ev-chargeshare.git
-cd ev-chargeshare
+cp .env.example .env
 ```
 
-**Backend setup:**
+With `DEBUG=True` and `DATABASE_URL` left blank, Django automatically uses `backend/db.sqlite3` and logs emails to the console backend.
+
+### 2. Backend setup
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r backend/requirements.txt
 cd backend
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env            # Add your DB credentials and secret key
-python manage.py migrate
-python manage.py runserver
+python3 manage.py migrate
+python3 manage.py createsuperuser  # optional, for /admin/
+python3 manage.py runserver
 ```
 
-**Frontend setup** (new terminal):
+The Django API and Admin run at `http://127.0.0.1:8000`.
+
+### 3. Frontend setup
+
+In a second terminal from the repository root:
 
 ```bash
-cd frontend
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser. The Django API runs on port `8000`.
-
----
-
-## How the Booking Algorithm Works
-
-When multiple EV drivers attempt to book the same slot simultaneously, the system guarantees exactly one confirmation with no double bookings:
-
-1. **Request received** — driver submits a slot booking via the REST API.
-2. **Row-level lock acquired** — backend issues `SELECT FOR UPDATE` on the target slot in PostgreSQL.
-3. **Availability checked** — if the slot is free, it is marked `PENDING` with the request timestamp.
-4. **Earliest request wins** — if multiple requests race, the earliest valid timestamp is confirmed; all others are rejected with alternative slot suggestions.
-5. **Lock released** — transaction commits atomically; both driver and host receive instant notifications.
-
-This approach guarantees ACID compliance, eliminates race conditions, and scales horizontally since locking is enforced at the database layer — not the application layer.
-
----
-
-## User Roles
-
-### 🔌 Charger Host
-- Register and manage one or more private chargers
-- Define weekly availability schedules with custom slot durations
-- Accept, decline, or reschedule incoming booking requests
-- View earnings summaries and charger utilization analytics
-
-### 🚗 EV Driver
-- Discover nearby chargers on an interactive map
-- Filter by connector type, distance, and price range
-- Book time slots with instant confirmation
-- Rate and review charger hosts after each session
-
----
-
-## Tech Stack
-
-| Layer | Technology | Purpose |
-|---|---|---|
-| Frontend | React + Vite | Component-based SPA |
-| Styling | Tailwind CSS | Utility-first responsive design |
-| Backend | Django + DRF | REST API and business logic |
-| Auth | JWT (SimpleJWT) | Secure token-based authentication |
-| Database (dev) | SQLite | Lightweight local development |
-| Database (prod) | PostgreSQL | ACID-compliant production database |
-| Maps | Leaflet + OpenStreetMap | Interactive charger map |
-| Location | Browser Geolocation API | Auto-detect user position |
-| Version Control | Git + GitHub | Source code management |
+Open `http://localhost:8080`. Vite proxies `/api/*` requests to `http://127.0.0.1:8000`.
 
 ---
 
 ## Project Structure
 
 ```
-ev-chargeshare/
+.
+├── client/                  # React + TypeScript + Tailwind SPA (Vite root)
+│   ├── components/          # Shared UI & ChargerMap (Leaflet)
+│   ├── hooks/               # Auth & theme providers
+│   ├── lib/                 # Typed CSRF-aware API client & helpers
+│   ├── pages/               # Index, Login, Signup, ChargerDetail, Bookings, HostDashboard, HostWallet
+│   ├── App.tsx              # Client-side routes
+│   ├── main.tsx
+│   └── index.html
+├── shared/                  # Shared TypeScript API types
+├── public/                  # Static assets (favicon, placeholder, robots.txt)
 ├── backend/
-│   ├── accounts/          # User registration, auth, JWT
-│   ├── chargers/          # Charger CRUD, availability scheduling
-│   ├── bookings/          # Booking logic, conflict resolution
+│   ├── evcharge/            # Settings, env key loading, root URLs, SPA fallback & error handlers
+│   ├── accounts/            # Custom user model, OTP signup, session auth, admin overview
+│   ├── chargers/            # Private charger CRUD, slot lookup, OpenChargeMap proxy
+│   ├── bookings/            # Hourly bookings, Razorpay orders/webhooks, host wallet & withdrawals
 │   ├── manage.py
 │   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── components/    # Reusable UI components
-│   │   ├── pages/         # Route-level page components
-│   │   ├── services/      # Axios API service layer
-│   │   └── main.jsx
-│   ├── index.html
-│   └── package.json
-└── README.md
+├── Procfile                 # Gunicorn web process definition
+├── build.sh                 # Production build script (Vite + pip + collectstatic + migrate)
+├── render.yaml              # Render Blueprint (web service + PostgreSQL database)
+├── .env.example             # Environment variable template
+├── package.json
+└── vite.config.ts           # Outputs production bundle to backend/static/spa/
 ```
+
+---
+
+## API Routes
+
+- **Auth (`/api/auth/`)**: `csrf/`, `me/`, `signup/`, `verify-otp/`, `login/`, `logout/`
+- **Chargers (`/api/`)**: `chargers/`, `chargers/<id>/`, `chargers/<id>/slots/`, `host/chargers/`, `host/chargers/<id>/`
+- **Bookings (`/api/bookings/`)**: `` (list/create), `<id>/create-order/`, `<id>/confirm-payment/`, `<id>/cancel/`
+- **Wallet & Webhooks**: `/api/host/wallet/`, `/api/host/wallet/withdraw/`, `/api/webhooks/razorpay/`
+- **Admin**: `/admin/`, `/api/admin/overview/`
+
+Any non-`/api/`, non-`/admin/`, non-`/static/` route falls through to `spa_index_view`, which serves `backend/static/spa/index.html` (or returns HTTP `503` if the frontend has not been built yet).
 
 ---
 
 ## Environment Variables
 
-Create a `.env` file in the `backend/` directory based on `.env.example`:
-
-```env
-SECRET_KEY=your-django-secret-key
-DEBUG=True
-DATABASE_URL=postgresql://user:password@localhost:5432/ev_chargeshare
-ALLOWED_HOSTS=localhost,127.0.0.1
-```
-
----
-
-## Roadmap
-
-- [ ] AI-based demand prediction for charger availability
-- [ ] Dynamic pricing engine (time-of-use rates)
-- [ ] React Native mobile application (Android + iOS)
-- [ ] OCPP smart charger hardware integration
-- [ ] FAME India government EV database sync
-- [ ] Carbon footprint tracker per charging session
-- [ ] Multi-language support (Hindi + regional languages)
+| Variable | Description |
+|---|---|
+| `DEBUG` | `True` for local dev, `False` in production |
+| `SECRET_KEY` | Required when `DEBUG=False` (use a strong random value) |
+| `ALLOWED_HOSTS` | Comma-separated hostnames; required and must not contain `*` when `DEBUG=False` |
+| `DATABASE_URL` | PostgreSQL connection string (defaults to SQLite `backend/db.sqlite3` if empty) |
+| `RAZORPAY_KEY_ID` | Razorpay API key ID |
+| `RAZORPAY_KEY_SECRET` | Razorpay API key secret |
+| `RAZORPAY_WEBHOOK_SECRET` | Razorpay webhook signing secret |
+| `PLATFORM_FEE_PERCENT` | Platform fee percentage between `0` and `100` (default `10.00`) |
+| `OPENCHARGE_API_KEY` | OpenChargeMap API key for public charger discovery |
+| `OPENCHARGE_COUNTRY` | ISO country code for OpenChargeMap queries (default `IN`) |
+| `EMAIL_BACKEND` | Django email backend (defaults to console backend when empty) |
+| `EMAIL_HOST` | SMTP host for OTP and notification emails |
+| `EMAIL_PORT` | SMTP port (defaults to `587` when empty) |
+| `EMAIL_HOST_USER` | SMTP username |
+| `EMAIL_HOST_PASSWORD` | SMTP password |
+| `DEFAULT_FROM_EMAIL` | Default sender email address |
 
 ---
 
-## Contributing
+## Verification & Testing
 
-Pull requests are welcome! For major changes, please open an issue first to discuss what you'd like to change.
+Run the full check suite from the repository root:
 
 ```bash
-# 1. Fork the repository
-# 2. Create your feature branch
-git checkout -b feature/your-feature-name
-
-# 3. Commit your changes
-git commit -m "feat: describe your change"
-
-# 4. Push to your branch
-git push origin feature/your-feature-name
-
-# 5. Open a Pull Request on GitHub
+npm test
+npm run typecheck
+npm run build
+cd backend
+python3 manage.py makemigrations --check --dry-run
+python3 manage.py collectstatic --noinput
+python3 manage.py test
+DEBUG=False SECRET_KEY=replace-with-random-secret ALLOWED_HOSTS=example.com python3 manage.py check --deploy
 ```
 
-Please make sure to update tests as appropriate.
-
 ---
 
-## References
+## Deployment
 
-- International Energy Agency, *Global EV Outlook 2023*
-- Government of India, *National Electric Mobility Mission Plan (NEMMP)*
-- IEEE 2030.1.1-2021, *Standard Technical Specifications of a DC Quick Charger for EVs*
+### Render (Blueprint)
 
----
+This repository includes `render.yaml`, `build.sh`, and `Procfile`:
 
-## License
+1. Push the repository to GitHub/GitLab and create a Blueprint instance on Render using `render.yaml`.
+2. Fill in the `sync: false` environment variables (`ALLOWED_HOSTS`, Razorpay keys, `OPENCHARGE_API_KEY`, and SMTP `EMAIL_*` settings).
+3. Render runs `./build.sh` (`npm ci && npm run build && pip install -r backend/requirements.txt && python backend/manage.py collectstatic --noinput && python backend/manage.py migrate`) and starts the app with `gunicorn --chdir backend evcharge.wsgi:application`.
 
-This project is licensed under the [MIT License](LICENSE).
-
----
-
-<p align="center">Built by <strong>Krish Kumar</strong> · Amity University, Jharkhand · 2024</p>
+> **Reverse-proxy HTTPS note:** When `DEBUG=False`, Django configures `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`, `SESSION_COOKIE_SECURE = True`, `CSRF_COOKIE_SECURE = True`, and `SECURE_HSTS_SECONDS = 31536000`. `manage.py check --deploy` reports warnings for `SECURE_SSL_REDIRECT` (`security.W008`), `SECURE_HSTS_INCLUDE_SUBDOMAINS` (`security.W005`), and `SECURE_HSTS_PRELOAD` (`security.W021`) because Render terminates TLS and redirects HTTP to HTTPS at the edge proxy. Enable subdomain/preload HSTS flags only once every subdomain serves HTTPS exclusively.

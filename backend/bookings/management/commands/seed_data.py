@@ -1,7 +1,8 @@
+from decimal import Decimal
+
 from django.core.management.base import BaseCommand
 from accounts.models import User
 from chargers.models import Charger
-from django.utils import timezone
 
 class Command(BaseCommand):
     help = 'Seed sample users and chargers for development'
@@ -34,8 +35,8 @@ class Command(BaseCommand):
         # Create sample chargers
         host = User.objects.filter(role=User.ROLE_HOST).first()
         if host and not Charger.objects.exists():
-            Charger.objects.create(host=host, title='Sample Home Charger', address='123 Main St', plug_type='type2', price_per_kwh=0.30, rating=4.8, is_approved=True)
-            Charger.objects.create(host=host, title='Mall Charger', address='Mall Rd', plug_type='ccs', price_per_kwh=0.25, rating=4.5, is_approved=True)
+            Charger.objects.create(host=host, title='Sample Home Charger', address='123 Main St', plug_type='type2', price_per_hour=Decimal('50.00'), rating=4.8, is_approved=True)
+            Charger.objects.create(host=host, title='Mall Charger', address='Mall Rd', plug_type='ccs', price_per_hour=Decimal('75.00'), rating=4.5, is_approved=True)
             self.stdout.write('Created sample chargers')
 
         self.stdout.write(self.style.SUCCESS('Seeding completed'))

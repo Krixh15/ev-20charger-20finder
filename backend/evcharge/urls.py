@@ -1,26 +1,25 @@
 from django.contrib import admin
-from django.urls import path, include
-from . import views
-from accounts.views import logout_view
+from django.urls import include, path, re_path
 
-handler404 = 'evcharge.views.custom_404'
-handler500 = 'evcharge.views.custom_500'
+from accounts.views import admin_overview_view
+from bookings.views import (
+    host_wallet_view,
+    host_wallet_withdraw_view,
+    razorpay_webhook_view,
+)
+from evcharge.views import spa_index_view
+
+handler404 = "evcharge.views.custom_404"
+handler500 = "evcharge.views.custom_500"
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
-    path('', views.home, name='home'),
-    path('login/', views.login_view, name='login'),
-    path('signup/', views.signup_view, name='signup'),
-    path('logout/', logout_view, name='logout'),
-    path('driver/dashboard/', views.driver_dashboard, name='driver_dashboard'),
-    path('host/dashboard/', views.host_dashboard, name='host_dashboard'),
-    path('admin/dashboard/', views.admin_dashboard, name='admin_dashboard'),
-    path('booking/', views.booking_page, name='booking'),
-    path('chargers/', include('chargers.urls')),
-    path('bookings/', include('bookings.urls')),
-    path('payments/', views.payments_page, name='payments'),
-    path('reviews/', views.reviews_page, name='reviews'),
-    path('contact/', views.contact_page, name='contact'),
-    path('terms/', views.terms_page, name='terms'),
-    path('privacy/', views.privacy_page, name='privacy'),
+    path("admin/", admin.site.urls),
+    path("api/auth/", include("accounts.urls")),
+    path("api/admin/overview/", admin_overview_view, name="admin_overview"),
+    path("api/", include("chargers.urls")),
+    path("api/bookings/", include("bookings.urls")),
+    path("api/host/wallet/", host_wallet_view, name="host_wallet"),
+    path("api/host/wallet/withdraw/", host_wallet_withdraw_view, name="host_wallet_withdraw"),
+    path("api/webhooks/razorpay/", razorpay_webhook_view, name="razorpay_webhook"),
+    re_path(r"^(?!api/|admin/|static/).*$", spa_index_view, name="spa_index"),
 ]
