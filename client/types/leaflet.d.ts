@@ -13,6 +13,14 @@ declare module "leaflet" {
     lng: number;
   }
 
+  export interface LeafletMouseEvent {
+    latlng: LatLng;
+  }
+
+  export interface LatLngBounds {
+    contains(latlng: LatLngExpression): boolean;
+  }
+
   export interface FitBoundsOptions {
     padding?: [number, number];
   }
@@ -61,6 +69,7 @@ declare module "leaflet" {
     addTo(map: Map | LayerGroup): this;
     remove(): this;
     bindPopup(content: string | HTMLElement): this;
+    setLatLng(latlng: LatLngExpression): this;
   }
 
   export class LayerGroup implements Layer {
@@ -73,9 +82,13 @@ declare module "leaflet" {
   export class Map {
     getCenter(): LatLng;
     getZoom(): number;
+    getBounds(): LatLngBounds;
+    invalidateSize(animate?: boolean): this;
     flyTo(latlng: LatLngExpression, zoom?: number, options?: ZoomPanOptions): this;
     setView(latlng: LatLngExpression, zoom?: number, options?: ZoomPanOptions): this;
+    on(event: "click", handler: (evt: LeafletMouseEvent) => void): this;
     on(event: string, handler: () => void): this;
+    off(event: "click", handler?: (evt: LeafletMouseEvent) => void): this;
     off(event: string, handler?: () => void): this;
     remove(): void;
   }

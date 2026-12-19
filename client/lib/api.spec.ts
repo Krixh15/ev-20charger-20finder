@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiFetch, getCsrfCookie } from "./api";
+import { canRequestWithdrawal } from "./wallet";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -168,5 +169,25 @@ describe("apiFetch", () => {
 
     const result = await apiFetch<void>("/api/host/chargers/1/", { method: "DELETE" });
     expect(result).toBeUndefined();
+  });
+});
+
+describe("canRequestWithdrawal", () => {
+  it("validates minimum ₹100 withdrawal and caps at withdrawable balance", () => {
+    expect(canRequestWithdrawal(99, 500)).toBe(false);
+    expect(canRequestWithdrawal(501, 500)).toBe(false);
+    expect(canRequestWithdrawal(250, 500)).toBe(true);
+  });
+
+  it("handles exact boundaries, string amounts, and invalid values", () => {
+    expect(canRequestWithdrawal(100, 100)).toBe(true);
+    expect(canRequestWithdrawal(100.01, 100)).toBe(false);
+    expect(canRequestWithdrawal("100.50", "100.50")).toBe(true);
+    expect(canRequestWithdrawal("100.123", 500)).toBe(false);
+    expect(canRequestWithdrawal("", 500)).toBe(false);
+    expect(canRequestWithdrawal(-100, 500)).toBe(false);
+    expect(canRequestWithdrawal(Number.NaN, 500)).toBe(false);
+    expect(canRequestWithdrawal(100, Number.NaN)).toBe(false);
+    expect(canRequestWithdrawal(100, 99.99)).toBe(false);
   });
 });
