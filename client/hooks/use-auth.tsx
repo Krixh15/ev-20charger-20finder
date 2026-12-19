@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   AuthUser,
   AuthUserResponse,
@@ -30,26 +38,29 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const requestEpochRef = useRef(0);
 
   const refreshUser = useCallback(async () => {
+    const epoch = ++requestEpochRef.current;
     try {
       const data = await apiFetch<AuthUserResponse>("/api/auth/me/");
-      setUser(data.user);
+      if (requestEpochRef.current === epoch) setUser(data.user);
       return data.user;
     } catch {
-      setUser(null);
+      if (requestEpochRef.current === epoch) setUser(null);
       return null;
     }
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const epoch = requestEpochRef.current;
     (async () => {
       try {
         const data = await apiFetch<AuthUserResponse>("/api/auth/me/");
-        if (!cancelled) setUser(data.user);
+        if (!cancelled && requestEpochRef.current === epoch) setUser(data.user);
       } catch {
-        if (!cancelled) setUser(null);
+        if (!cancelled && requestEpochRef.current === epoch) setUser(null);
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -64,6 +75,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: "POST",
       body: JSON.stringify({ email, password }),
     });
+    requestEpochRef.current += 1;
     setUser(data.user);
     return data.user;
   }, []);
@@ -80,12 +92,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: "POST",
       body: JSON.stringify({ email, otp }),
     });
+    requestEpochRef.current += 1;
     setUser(data.user);
     return data.user;
   }, []);
 
   const logout = useCallback(async () => {
     await apiFetch<LogoutResponse>("/api/auth/logout/", { method: "POST" });
+    requestEpochRef.current += 1;
     setUser(null);
   }, []);
 

@@ -400,10 +400,10 @@ export default function HostWallet() {
               >
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={!canWithdrawAny || isLoading || submitting}
                   onClick={() => setPayoutMethod("upi")}
                   className={cn(
-                    "inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-all ease-apple focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-all ease-apple focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
                     payoutMethod === "upi"
                       ? "bg-card text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground",
@@ -414,10 +414,10 @@ export default function HostWallet() {
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={!canWithdrawAny || isLoading || submitting}
                   onClick={() => setPayoutMethod("bank")}
                   className={cn(
-                    "inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-all ease-apple focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-all ease-apple focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
                     payoutMethod === "bank"
                       ? "bg-card text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground",

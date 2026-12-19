@@ -241,6 +241,13 @@ export default function ChargerDetail() {
           void loadSlots(chargerId, selectedDate);
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          setPendingBooking(null);
+          setPendingOrder(null);
+          if (chargerId) {
+            void loadSlots(chargerId, selectedDate);
+          }
+        }
         setActionError(
           err instanceof ApiError
             ? err.message
