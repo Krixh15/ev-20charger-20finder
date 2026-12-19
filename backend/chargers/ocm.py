@@ -52,11 +52,6 @@ def classify_pricing(usage_cost: str | None, usage_type: dict | None = None) -> 
     if isinstance(usage_type, dict):
         if usage_type.get("IsPayAtLocation") is True:
             return "paid"
-        if (
-            usage_type.get("IsPayAtLocation") is False
-            and usage_type.get("IsMembershipRequired") is False
-        ):
-            return "free"
 
     return "unknown"
 
@@ -79,6 +74,12 @@ def _normalize_connections(raw_connections) -> list[str]:
     return titles
 
 
+def _clean_str(value, fallback: str = "") -> str:
+    if isinstance(value, str):
+        return value.strip() or fallback
+    return fallback
+
+
 def _normalize_poi(entry) -> dict | None:
     if not isinstance(entry, dict):
         return None
@@ -96,9 +97,9 @@ def _normalize_poi(entry) -> dict | None:
 
     return {
         "id": entry.get("ID"),
-        "title": (addr.get("Title") or "Public Charger").strip() or "Public Charger",
-        "address": (addr.get("AddressLine1") or "").strip(),
-        "town": (addr.get("Town") or "").strip(),
+        "title": _clean_str(addr.get("Title"), "Public Charger"),
+        "address": _clean_str(addr.get("AddressLine1")),
+        "town": _clean_str(addr.get("Town")),
         "lat": float(lat_val),
         "lng": float(lng_val),
         "pricing_type": classify_pricing(usage_cost, usage_type),

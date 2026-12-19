@@ -104,9 +104,14 @@ def _parse_location_params(params) -> tuple[float | None, float | None, int] | R
 
 
 def _matches_plug(connections: list[str], plug: str) -> bool:
+    if plug == "type2":
+        return any(
+            ("type 2" in lowered or "type2" in lowered) and "ccs" not in lowered
+            for conn in connections
+            if (lowered := conn.lower())
+        )
     tokens = _PLUG_TOKENS.get(plug, (plug,))
-    haystack = " ".join(connections).lower()
-    return any(token in haystack for token in tokens)
+    return any(token in conn.lower() for conn in connections for token in tokens)
 
 
 @api_view(["GET"])

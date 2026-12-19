@@ -118,7 +118,7 @@ class ChargersApiTests(TestCase):
         self.assertEqual(classify_pricing("N/A"), "unknown")
         self.assertEqual(
             classify_pricing(None, {"IsPayAtLocation": False, "IsMembershipRequired": False}),
-            "free",
+            "unknown",
         )
         self.assertEqual(
             classify_pricing("", {"IsPayAtLocation": True, "IsMembershipRequired": False}),
@@ -156,6 +156,17 @@ class ChargersApiTests(TestCase):
                 },
                 "UsageCost": "Paid",
             },
+            {
+                "ID": 103,
+                "AddressInfo": {
+                    "Title": 123,
+                    "AddressLine1": ["bad"],
+                    "Town": False,
+                    "Latitude": 12.98,
+                    "Longitude": 77.61,
+                },
+                "UsageCost": None,
+            },
         ]
         with patch("chargers.ocm.requests.get", return_value=self._mock_ocm_response(sample_payload)) as mock_get:
             items1, err1 = fetch_public_chargers(12.9716, 77.5946, 500)
@@ -166,8 +177,22 @@ class ChargersApiTests(TestCase):
         self.assertEqual(mock_get.call_count, 1)
         self.assertEqual(mock_get.call_args.kwargs["params"]["distance"], 100)
         self.assertEqual(mock_get.call_args.kwargs["timeout"], 8)
-        self.assertEqual(len(items1), 1)
+        self.assertEqual(len(items1), 2)
         self.assertEqual(items1, items2)
+        self.assertEqual(
+            items1[1],
+            {
+                "id": 103,
+                "title": "Public Charger",
+                "address": "",
+                "town": "",
+                "lat": 12.98,
+                "lng": 77.61,
+                "pricing_type": "unknown",
+                "usage_cost": "",
+                "connections": [],
+            },
+        )
         self.assertEqual(
             items1[0],
             {
@@ -285,15 +310,28 @@ class ChargersApiTests(TestCase):
                 "UsageCost": "Rs 18/kWh",
                 "Connections": [{"ConnectionType": {"Title": "CCS (Type 2)"}}],
             },
+            {
+                "ID": 3,
+                "AddressInfo": {"Title": "Dual Free", "Latitude": 12.99, "Longitude": 77.61},
+                "UsageCost": "Free",
+                "Connections": [
+                    {"ConnectionType": {"Title": "Type 2 (Socket Only)"}},
+                    {"ConnectionType": {"Title": "CCS (Type 2)"}},
+                ],
+            },
         ]
         with patch("chargers.ocm.requests.get", return_value=self._mock_ocm_response(payload)):
             res_free = self.client.get("/api/chargers/?plug=type2&pricing=free")
+            res_type2 = self.client.get("/api/chargers/?plug=type2")
             res_paid = self.client.get("/api/chargers/?plug=ccs&pricing=paid")
             res_private = self.client.get("/api/chargers/?pricing=private")
 
         self.assertEqual(res_free.status_code, 200)
         self.assertEqual(res_free.data["private"], [])
-        self.assertEqual([p["title"] for p in res_free.data["public"]], ["Free Type2"])
+        self.assertEqual([p["title"] for p in res_free.data["public"]], ["Free Type2", "Dual Free"])
+
+        self.assertEqual(res_type2.status_code, 200)
+        self.assertEqual([p["title"] for p in res_type2.data["public"]], ["Free Type2", "Dual Free"])
 
         self.assertEqual(res_paid.status_code, 200)
         self.assertEqual([p["title"] for p in res_paid.data["private"]], ["CCS Private"])
